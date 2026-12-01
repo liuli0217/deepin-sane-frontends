@@ -263,6 +263,8 @@ gsg_message (gchar * title, gchar * message)
 		    G_CALLBACK (gsg_close_dialog_callback),
 		    message_dialog);
   gtk_box_append (GTK_BOX (main_vbox), button);
+
+  gtk_window_present (GTK_WINDOW (message_dialog));
 }
 
 void
@@ -1117,7 +1119,7 @@ panel_build (GSGDialog * dialog)
 
   dialog->main_hbox = main_hbox;
   if (dialog->window)
-    gtk_window_set_child (GTK_WINDOW (dialog->window), main_hbox);
+    gtk_box_append (GTK_BOX (dialog->window), main_hbox);
 }
 
 /* When an setting an option changes the dialog, everything may

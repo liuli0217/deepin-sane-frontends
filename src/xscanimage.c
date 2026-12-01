@@ -864,6 +864,8 @@ preview_options_dialog (GtkWidget * widget, gpointer data)
 		    dialog);
   gtk_box_append (GTK_BOX (action_area), button);
 
+  gtk_window_present (GTK_WINDOW (dialog));
+
   DBG (DBG_debug, "preview_options_dialog: finished\n");
 }
 
@@ -1285,6 +1287,8 @@ choose_device (void)
 		    G_CALLBACK (files_exit_callback), NULL);
   gtk_box_append (GTK_BOX (action_area), button);
 
+  gtk_window_present (GTK_WINDOW (choose_device_dialog));
+
   DBG (DBG_debug, "choose_device: finished\n");
   return 0;
 }
@@ -1440,6 +1444,8 @@ interface (int argc, char **argv)
 	  quit_xscanimage ();
 	}
     }
+  gtk_window_present (GTK_WINDOW (scan_win.shell));
+
   gtk_quit_flag = 1;
   DBG (DBG_debug, "interface: now running gtk_main ()\n");
   main_loop = g_main_loop_new (NULL, FALSE);

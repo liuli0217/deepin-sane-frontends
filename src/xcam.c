@@ -569,6 +569,8 @@ prompt_for_device_name (GtkWidget * widget, gpointer data)
 		    G_CALLBACK (device_name_dialog_cancel), dialog);
   gtk_box_append (GTK_BOX (hbox), button);
 
+  gtk_window_present (GTK_WINDOW (dialog));
+
   DBG (DBG_debug, "xcam: prompt_for_device_name: exit\n");
 }
 
@@ -1683,6 +1685,8 @@ main (int argc, char **argv)
   gtk_box_append (GTK_BOX (hbox), button);
   g_signal_connect (G_OBJECT (button), "clicked",
 		    G_CALLBACK (browse_filename_callback), 0);
+
+  gtk_window_present (GTK_WINDOW (win.shell));
 
   main_loop = g_main_loop_new (NULL, FALSE);
   g_main_loop_run (main_loop);

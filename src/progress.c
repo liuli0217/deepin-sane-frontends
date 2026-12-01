@@ -74,6 +74,9 @@ progress_new (char *title, char *text,
   gtk_box_append (GTK_BOX (hbox), button);
 
   gtk_progress_bar_set_fraction (GTK_PROGRESS_BAR (p->pbar), 0.0);
+
+  gtk_window_present (GTK_WINDOW (p->shell));
+
   return p;
 }
 

@@ -1264,6 +1264,8 @@ preview_new (GSGDialog * dialog)
   gtk_box_append (GTK_BOX (hbox), p->cancel);
   gtk_widget_set_sensitive (p->cancel, FALSE);
 
+  gtk_window_present (GTK_WINDOW (p->top));
+
   return p;
 }
 
