@@ -94,6 +94,8 @@
 /* forward declarations */
 static void scan_start (Preview * p);
 static void scan_done (Preview * p);
+static void get_image_scale (Preview * p, float *xscalep, float *yscalep);
+static void input_available (gpointer data, gint source, GIOCondition cond);
 
 /* ---- Drawing helpers ---- */
 
@@ -562,7 +564,7 @@ io_watch_callback (GIOChannel *source, GIOCondition condition, gpointer data)
 }
 
 static void
-input_available (gpointer data, gint source, GdkInputCondition cond)
+input_available (gpointer data, gint source, GIOCondition cond)
 {
   SANE_Status status;
   Preview *p = data;
@@ -988,7 +990,7 @@ scan_start (Preview * p)
       g_io_channel_unref (channel);
     }
   else
-    input_available (p, -1, GDK_INPUT_READ);
+    input_available (p, -1, G_IO_IN);
 }
 
 static void
@@ -1199,7 +1201,7 @@ preview_new (GSGDialog * dialog)
   grid = gtk_grid_new ();
   gtk_grid_set_column_spacing (GTK_GRID (grid), 1);
   gtk_grid_set_row_spacing (GTK_GRID (grid), 1);
-  gtk_box_append (GTK_BOX (hbox), grid, TRUE, TRUE, 0);
+  gtk_box_append (GTK_BOX (hbox), grid);
 
   /* the empty box in the top-left corner */
   frame = gtk_frame_new (NULL);
@@ -1212,7 +1214,7 @@ preview_new (GSGDialog * dialog)
 
   /* the vertical ruler (replaced with a label) */
   p->vruler = gtk_label_new ("");
-  gtk_label_set_angle (GTK_LABEL (p->vruler), 90);
+  /* gtk_label_set_angle not available in GTK4 */
   gtk_grid_attach (GTK_GRID (grid), p->vruler, 0, 1, 1, 1);
 
   /* the preview area (GtkDrawingArea) */
@@ -1502,8 +1504,8 @@ preview_destroy (Preview * p)
     free (p->image_data);
   if (p->preview_row)
     free (p->preview_row);
-  if (p->surface)
-    cairo_surface_destroy (p->surface);
+  if (p->cairo_surf)
+    cairo_surface_destroy (p->cairo_surf);
   if (p->top)
     gtk_window_destroy (GTK_WINDOW (p->top));
   free (p);

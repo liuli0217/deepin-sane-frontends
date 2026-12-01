@@ -159,6 +159,8 @@ static struct option long_options[] = {
   {0, 0, 0, 0}
 };
 
+static GMainLoop *main_loop = NULL;
+
 static void
 display_image (Canvas * canvas)
 {
@@ -558,11 +560,9 @@ prompt_for_device_name (GtkWidget * widget, gpointer data)
   gtk_box_append (GTK_BOX (vbox), hbox);
 
   button = gtk_button_new_with_label ("OK");
-  gtk_widget_set_can_default (button, TRUE);
   g_signal_connect (G_OBJECT (button), "clicked",
 		    G_CALLBACK (device_name_dialog_ok), text);
   gtk_box_append (GTK_BOX (hbox), button);
-  gtk_widget_grab_default (button);
 
   button = gtk_button_new_with_label ("Cancel");
   g_signal_connect (G_OBJECT (button), "clicked",
@@ -1684,7 +1684,8 @@ main (int argc, char **argv)
   g_signal_connect (G_OBJECT (button), "clicked",
 		    G_CALLBACK (browse_filename_callback), 0);
 
-  gtk_main ();
+  main_loop = g_main_loop_new (NULL, FALSE);
+  g_main_loop_run (main_loop);
 
   pref_xcam_save ();
 

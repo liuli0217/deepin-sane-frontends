@@ -54,7 +54,7 @@ typedef struct
     int image_height;
     u_char *image_data;	/* 3 * image_width * image_height bytes */
 
-    cairo_surface_t *surface; /* rendered image surface for drawing */
+    cairo_surface_t *cairo_surf; /* rendered image surface for drawing */
     int selection_drag;
     struct
       {

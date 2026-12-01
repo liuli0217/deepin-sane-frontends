@@ -109,8 +109,8 @@ static struct option long_options[] = {
 };
 
 
-static int gtk_quit_flag;	/* Call gtk_main_quit() only if at least one device
-				   device is found. */
+static int gtk_quit_flag;	/* Call quit only if at least one device is found. */
+static GMainLoop *main_loop = NULL;	/* GTK4 main loop replacement */
 
 /* forward declarations: */
 
@@ -294,7 +294,7 @@ quit_xscanimage (void)
     sane_close (gsg_dialog_get_device (dialog));
   sane_exit ();
   if (gtk_quit_flag == 1)
-    gtk_main_quit ();
+    g_main_loop_quit (main_loop);
   DBG (DBG_debug, "quit_xscanimage: exiting\n");
   exit (0);
 }
@@ -854,11 +854,9 @@ preview_options_dialog (GtkWidget * widget, gpointer data)
   gtk_box_append (GTK_BOX (vbox), action_area);
 
   button = gtk_button_new_with_label ("OK");
-  gtk_widget_set_can_default (button, TRUE);
   g_signal_connect (G_OBJECT (button), "clicked",
 		    G_CALLBACK (preview_options_ok_callback), dialog);
   gtk_box_append (GTK_BOX (action_area), button);
-  gtk_widget_grab_default (button);
 
   button = gtk_button_new_with_label ("Cancel");
   g_signal_connect (G_OBJECT (button), "clicked",
@@ -1277,11 +1275,9 @@ choose_device (void)
 
   /* The OK button */
   button = gtk_button_new_with_label ("OK");
-  gtk_widget_set_can_default (button, TRUE);
   g_signal_connect (G_OBJECT (button), "clicked",
 		    G_CALLBACK (ok_choose_dialog_callback), NULL);
   gtk_box_append (GTK_BOX (action_area), button);
-  gtk_widget_grab_default (button);
 
   /* The Cancel button */
   button = gtk_button_new_with_label ("Cancel");
@@ -1446,7 +1442,8 @@ interface (int argc, char **argv)
     }
   gtk_quit_flag = 1;
   DBG (DBG_debug, "interface: now running gtk_main ()\n");
-  gtk_main ();
+  main_loop = g_main_loop_new (NULL, FALSE);
+  g_main_loop_run (main_loop);
   sane_exit ();
   DBG (DBG_debug, "interface: finished\n");
 }

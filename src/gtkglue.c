@@ -312,7 +312,7 @@ gsg_get_filename (const char *label, const char *default_name,
 		    G_CALLBACK (gsg_get_filename_response_cb), &response);
 
   if (default_name)
-    gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filesel), default_name);
+    gtk_file_chooser_set_current_name (GTK_FILE_CHOOSER (filesel), default_name);
 
   while (response == 0)
     {
@@ -322,7 +322,7 @@ gsg_get_filename (const char *label, const char *default_name,
 
   if (response == GTK_RESPONSE_ACCEPT)
     {
-      path = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER (filesel));
+      { GFile *gfile = gtk_file_chooser_get_file (GTK_FILE_CHOOSER (filesel)); path = gfile ? g_file_get_path (gfile) : NULL; }
       if (path)
 	{
 	  strncpy (filename, path, max_len - 1);
