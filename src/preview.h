@@ -22,6 +22,7 @@
 
 #include "../include/sane/config.h"
 #include <sane/sane.h>
+#include <gtk/gtk.h>
 
 typedef struct
   {
@@ -53,7 +54,7 @@ typedef struct
     int image_height;
     u_char *image_data;	/* 3 * image_width * image_height bytes */
 
-    GdkGC *gc;
+    cairo_surface_t *surface; /* rendered image surface for drawing */
     int selection_drag;
     struct
       {
@@ -63,10 +64,10 @@ typedef struct
     selection, previous_selection;
 
     GtkWidget *top;	/* top-level widget */
-    GtkWidget *hruler;
-    GtkWidget *vruler;
+    GtkWidget *hruler;	/* horizontal ruler (GtkLabel) */
+    GtkWidget *vruler;	/* vertical ruler (GtkLabel) */
     GtkWidget *viewport;
-    GtkWidget *window;	/* the preview window */
+    GtkWidget *window;	/* the preview drawing area */
     GtkWidget *cancel;	/* the cancel button */
     GtkWidget *preview;	/* the preview button */
   }

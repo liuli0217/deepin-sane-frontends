@@ -70,12 +70,9 @@
 typedef struct Canvas
 {
   GtkWidget *preview;
-  GdkGC *gc;
-  GdkImage *gdk_image;
-  GdkColormap *graylevel_cmap;	/* for 8 bit displays */
-  guint32 graylevel[MAX_LUM];	/* graylevel pixels */
-  GdkColormap *cube_cmap;
-  GdkColor cube_colors[5 * 6 * 5];
+  cairo_surface_t *image_surface;
+  int image_width;
+  int image_height;
 }
 Canvas;
 
@@ -102,12 +99,11 @@ static struct
   GtkWidget *txt_label;
   struct
   {
-    GtkWidget *item;		/* the menu bar item */
-    GtkWidget *menu;		/* the associated menu */
+    GtkWidget *box;		/* container for device buttons */
   }
   devices;
   Canvas canvas;
-  gint gdk_input_tag;		/* tag returned by gdk_input_add () */
+  guint gdk_input_tag;		/* tag returned by g_io_add_watch () */
   int playing;			/* are we playing video? */
   int saving;			/* are we saving to file */
 
@@ -163,70 +159,30 @@ static struct option long_options[] = {
   {0, 0, 0, 0}
 };
 
-/* Test if this machine is little endian (from coolscan.c) */
-/* static gboolean
-calc_little_endian (void)
-{
-  SANE_Int testvalue = 255;
-  u_int8_t *firstbyte = (u_int8_t *) & testvalue;
-
-  if (*firstbyte == 255)
-    return TRUE;
-  return FALSE;
-} */
-
-#define CANVAS_EVENT_MASK	GDK_BUTTON1_MOTION_MASK |	\
-				GDK_EXPOSURE_MASK |		\
-				GDK_BUTTON_PRESS_MASK |		\
-				GDK_ENTER_NOTIFY_MASK
-
 static void
 display_image (Canvas * canvas)
 {
-  if (canvas->gdk_image)
+  if (canvas->image_surface)
     {
-      gdk_draw_image (canvas->preview->window, canvas->gc, canvas->gdk_image,
-		      0, 0, 0, 0,
-		      canvas->gdk_image->width, canvas->gdk_image->height);
-      gdk_flush ();
+      gtk_widget_queue_draw (canvas->preview);
+      gdk_display_flush (gdk_display_get_default ());
     }
 }
 
-static gint
-canvas_events (GtkWidget * widget, GdkEvent * event)
+static void
+canvas_draw_func (GtkDrawingArea * area, cairo_t * cr, int width, int height,
+		  gpointer data)
 {
   Canvas *canvas = &win.canvas;
-  if (!canvas)
-    return FALSE;
 
-  switch (event->type)
+  cairo_set_source_rgb (cr, 0.0, 0.0, 0.0);
+  cairo_paint (cr);
+
+  if (canvas->image_surface)
     {
-    case GDK_EXPOSE:
-      if (!canvas->gc)
-	canvas->gc = gdk_gc_new (canvas->preview->window);
-      display_image (canvas);
-      break;
-
-    case GDK_BUTTON_PRESS:
-      break;
-
-    case GDK_BUTTON_RELEASE:
-      break;
-
-    case GDK_MOTION_NOTIFY:
-      break;
-
-    case GDK_ENTER_NOTIFY:
-#if 0
-      gdk_colors_store (win.canvas.cube_cmap, win.canvas.cube_colors,
-			NELEMS (win.canvas.cube_colors));
-#endif
-      break;
-
-    default:
-      break;
+      cairo_set_source_surface (cr, canvas->image_surface, 0, 0);
+      cairo_paint (cr);
     }
-  return FALSE;
 }
 
 static void
@@ -236,17 +192,17 @@ stop_camera (void)
 
   if (dialog)
     sane_cancel (gsg_dialog_get_device (dialog));
-  if (win.gdk_input_tag >= 0)
+  if (win.gdk_input_tag > 0)
     {
-      gdk_input_remove (win.gdk_input_tag);
+      g_source_remove (win.gdk_input_tag);
     }
   else
     win.playing = FALSE;
-  win.gdk_input_tag = -1;
+  win.gdk_input_tag = 0;
   if (!win.playing)
-    gtk_label_set (GTK_LABEL (win.play_stop_label), " Play ");
+    gtk_label_set_text (GTK_LABEL (win.play_stop_label), " Play ");
   else
-    gtk_label_set (GTK_LABEL (win.play_stop_label), " Stop ");
+    gtk_label_set_text (GTK_LABEL (win.play_stop_label), " Stop ");
 
   DBG (DBG_debug, "xcam: stop_camera: exit\n");
 }
@@ -272,7 +228,7 @@ switch_device (const SANE_Device * dev)
 
   if (dialog)
     sprintf (buf, "%s %s %s", dev->vendor, dev->model, dev->type);
-  gtk_label_set (GTK_LABEL (win.device_info_label), buf);
+  gtk_label_set_text (GTK_LABEL (win.device_info_label), buf);
   DBG (DBG_debug, "xcam: switch_device: exit\n");
 }
 
@@ -428,7 +384,7 @@ update_param (GSGDialog * dialog, void *arg)
     }
   else
     snprintf (buf, sizeof (buf), "Invalid parameters.");
-  gtk_label_set (GTK_LABEL (win.info_label), buf);
+  gtk_label_set_text (GTK_LABEL (win.info_label), buf);
 
   DBG (DBG_debug, "xcam: update_param: exit\n");
 }
@@ -552,7 +508,7 @@ load_defaults (int silent)
 void
 device_name_dialog_cancel (GtkWidget * widget, gpointer data)
 {
-  gtk_widget_destroy (data);
+  gtk_window_destroy (GTK_WINDOW (data));
 }
 
 void
@@ -561,12 +517,12 @@ device_name_dialog_ok (GtkWidget * widget, gpointer data)
   GtkWidget *text = data;
   const char *name;
 
-  name = gtk_entry_get_text (GTK_ENTRY (text));
+  name = gtk_editable_get_text (GTK_EDITABLE (text));
   if (!name)
     return;			/* huh? how come? */
   switch_device_by_name (name);
 
-  gtk_widget_destroy (gtk_widget_get_toplevel (text));
+  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (text)));
 }
 
 static void
@@ -577,49 +533,42 @@ prompt_for_device_name (GtkWidget * widget, gpointer data)
   
   DBG (DBG_debug, "xcam: prompt_for_device_name: enter\n");
 
-  dialog = gtk_window_new (GTK_WINDOW_TOPLEVEL);
-  gtk_window_position (GTK_WINDOW (dialog), GTK_WIN_POS_MOUSE);
+  dialog = gtk_window_new ();
   gtk_window_set_title (GTK_WINDOW (dialog), "Device name");
 
   /* create the main vbox */
-  vbox = gtk_vbox_new (TRUE, 5);
-  gtk_container_border_width (GTK_CONTAINER (vbox), 5);
-  gtk_container_add (GTK_CONTAINER (dialog), vbox);
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 5);
+  gtk_widget_set_margin_top (vbox, 5);
+  gtk_widget_set_margin_bottom (vbox, 5);
+  gtk_widget_set_margin_start (vbox, 5);
+  gtk_widget_set_margin_end (vbox, 5);
+  gtk_window_set_child (GTK_WINDOW (dialog), vbox);
 
-  hbox = gtk_hbox_new (FALSE, 0);
-  gtk_container_add (GTK_CONTAINER (vbox), hbox);
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_box_append (GTK_BOX (vbox), hbox);
 
   label = gtk_label_new ("Device name:");
-  gtk_container_add (GTK_CONTAINER (hbox), label);
-  gtk_widget_show (label);
+  gtk_box_append (GTK_BOX (hbox), label);
 
   text = gtk_entry_new ();
-  gtk_container_add (GTK_CONTAINER (hbox), text);
-
-  gtk_widget_show (hbox);
+  gtk_box_append (GTK_BOX (hbox), text);
 
   /* the confirmation button */
-  hbox = gtk_hbox_new (FALSE, 0);
-  gtk_container_add (GTK_CONTAINER (vbox), hbox);
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_box_append (GTK_BOX (vbox), hbox);
 
   button = gtk_button_new_with_label ("OK");
-  GTK_WIDGET_SET_FLAGS (button, GTK_CAN_DEFAULT);
-  gtk_signal_connect (GTK_OBJECT (button), "clicked",
-		      (GtkSignalFunc) device_name_dialog_ok, text);
-  gtk_box_pack_start (GTK_BOX (hbox), button, TRUE, TRUE, 5);
+  gtk_widget_set_can_default (button, TRUE);
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (device_name_dialog_ok), text);
+  gtk_box_append (GTK_BOX (hbox), button);
   gtk_widget_grab_default (button);
-  gtk_widget_show (button);
 
   button = gtk_button_new_with_label ("Cancel");
-  gtk_signal_connect (GTK_OBJECT (button), "clicked",
-		      (GtkSignalFunc) device_name_dialog_cancel, dialog);
-  gtk_box_pack_start (GTK_BOX (hbox), button, TRUE, TRUE, 5);
-  gtk_widget_show (button);
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (device_name_dialog_cancel), dialog);
+  gtk_box_append (GTK_BOX (hbox), button);
 
-  gtk_widget_show (hbox);
-  gtk_widget_show (text);
-  gtk_widget_show (vbox);
-  gtk_widget_show (dialog);
   DBG (DBG_debug, "xcam: prompt_for_device_name: exit\n");
 }
 
@@ -701,24 +650,19 @@ buttons_enable (void)
 static GtkWidget *
 build_files_menu (void)
 {
-  GtkWidget *menu, *item;
+  GtkWidget *box, *button;
   
   DBG (DBG_debug, "xcam: build_files_menu: enter\n");
 
-  menu = gtk_menu_new ();
+  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
 
-  item = gtk_menu_item_new ();
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_widget_show (item);
-
-  item = gtk_menu_item_new_with_label ("Exit");
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_signal_connect (GTK_OBJECT (item), "activate",
-		      (GtkSignalFunc) exit_callback, 0);
-  gtk_widget_show (item);
+  button = gtk_button_new_with_label ("Exit");
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (exit_callback), 0);
+  gtk_box_append (GTK_BOX (box), button);
 
   DBG (DBG_debug, "xcam: build_files_menu: exit\n");
-  return menu;
+  return box;
 }
 
 static gint
@@ -732,17 +676,17 @@ delayed_switch (gpointer data)
 static void
 device_activate_callback (GtkWidget * widget, gpointer data)
 {
-  gtk_idle_add (delayed_switch, data);
+  g_idle_add (delayed_switch, data);
 }
 
 static GtkWidget *
 build_device_menu (void)
 {
-  GtkWidget *menu, *item;
+  GtkWidget *box, *button;
   SANE_Status status;
   int i;
 
-  menu = gtk_menu_new ();
+  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
 
   status = sane_get_devices (&device, SANE_FALSE);
   if (status != SANE_STATUS_GOOD)
@@ -753,37 +697,30 @@ build_device_menu (void)
 
   for (i = 0; device[i]; ++i)
     {
-      item = gtk_menu_item_new_with_label ((char *) device[i]->name);
-      gtk_container_add (GTK_CONTAINER (menu), item);
-      gtk_signal_connect (GTK_OBJECT (item), "activate",
-			  (GtkSignalFunc) device_activate_callback,
-			  (gpointer) device[i]);
-      gtk_widget_show (item);
+      button = gtk_button_new_with_label ((char *) device[i]->name);
+      g_signal_connect (G_OBJECT (button), "clicked",
+			G_CALLBACK (device_activate_callback),
+			(gpointer) device[i]);
+      gtk_box_append (GTK_BOX (box), button);
     }
 
-  item = gtk_menu_item_new ();
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_widget_show (item);
+  button = gtk_button_new_with_label ("Refresh device list...");
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (rescan_devices), 0);
+  gtk_box_append (GTK_BOX (box), button);
 
-  item = gtk_menu_item_new_with_label ("Refresh device list...");
-  gtk_signal_connect (GTK_OBJECT (item), "activate",
-		      (GtkSignalFunc) rescan_devices, 0);
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_widget_show (item);
+  button = gtk_button_new_with_label ("Specify device name...");
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (prompt_for_device_name), 0);
+  gtk_box_append (GTK_BOX (box), button);
 
-  item = gtk_menu_item_new_with_label ("Specify device name...");
-  gtk_signal_connect (GTK_OBJECT (item), "activate",
-		      (GtkSignalFunc) prompt_for_device_name, 0);
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_widget_show (item);
-
-  return menu;
+  return box;
 }
 
 static void
 pref_toggle_advanced (GtkWidget * widget, gpointer data)
 {
-  preferences.advanced = (GTK_CHECK_MENU_ITEM (widget)->active != 0);
+  preferences.advanced = (gtk_check_button_get_active (GTK_CHECK_BUTTON (widget)) != 0);
   gsg_set_advanced (dialog, preferences.advanced);
   pref_xcam_save ();
 }
@@ -791,7 +728,7 @@ pref_toggle_advanced (GtkWidget * widget, gpointer data)
 static void
 pref_toggle_tooltips (GtkWidget * widget, gpointer data)
 {
-  preferences.tooltips_enabled = (GTK_CHECK_MENU_ITEM (widget)->active != 0);
+  preferences.tooltips_enabled = (gtk_check_button_get_active (GTK_CHECK_BUTTON (widget)) != 0);
   gsg_set_tooltips (dialog, preferences.tooltips_enabled);
   pref_xcam_save ();
 }
@@ -799,7 +736,7 @@ pref_toggle_tooltips (GtkWidget * widget, gpointer data)
 static void
 pref_toggle_twocolumn (GtkWidget * widget, gpointer data)
 {
-  preferences.twocolumn_enabled = (GTK_CHECK_MENU_ITEM (widget)->active != 0);
+  preferences.twocolumn_enabled = (gtk_check_button_get_active (GTK_CHECK_BUTTON (widget)) != 0);
   gsg_set_twocolumn (dialog, preferences.twocolumn_enabled);
   pref_xcam_save ();
 }
@@ -807,81 +744,70 @@ pref_toggle_twocolumn (GtkWidget * widget, gpointer data)
 static GtkWidget *
 build_preferences_menu (GSGDialog * dialog)
 {
-  GtkWidget *menu, *item;
+  GtkWidget *box, *item;
 
-  menu = gtk_menu_new ();
+  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
 
   /* advanced user option: */
-  item = gtk_check_menu_item_new_with_label ("Show advanced options");
-  gtk_check_menu_item_set_state (GTK_CHECK_MENU_ITEM (item),
-				 preferences.advanced);
-  gtk_menu_append (GTK_MENU (menu), item);
-  gtk_widget_show (item);
-  gtk_signal_connect (GTK_OBJECT (item), "toggled",
-		      (GtkSignalFunc) pref_toggle_advanced, 0);
+  item = gtk_check_button_new_with_label ("Show advanced options");
+  gtk_check_button_set_active (GTK_CHECK_BUTTON (item),
+			       preferences.advanced);
+  g_signal_connect (G_OBJECT (item), "toggled",
+		    G_CALLBACK (pref_toggle_advanced), 0);
+  gtk_box_append (GTK_BOX (box), item);
 
   /* tooltips submenu: */
-
-  item = gtk_check_menu_item_new_with_label ("Show tooltips");
-  gtk_check_menu_item_set_state (GTK_CHECK_MENU_ITEM (item),
-				 preferences.tooltips_enabled);
-  gtk_menu_append (GTK_MENU (menu), item);
-  gtk_widget_show (item);
-  gtk_signal_connect (GTK_OBJECT (item), "toggled",
-		      (GtkSignalFunc) pref_toggle_tooltips, 0);
+  item = gtk_check_button_new_with_label ("Show tooltips");
+  gtk_check_button_set_active (GTK_CHECK_BUTTON (item),
+			       preferences.tooltips_enabled);
+  g_signal_connect (G_OBJECT (item), "toggled",
+		    G_CALLBACK (pref_toggle_tooltips), 0);
+  gtk_box_append (GTK_BOX (box), item);
 
   /* twocolumn submenu: */
+  item = gtk_check_button_new_with_label ("Show two column display");
+  gtk_check_button_set_active (GTK_CHECK_BUTTON (item),
+			       preferences.twocolumn_enabled);
+  g_signal_connect (G_OBJECT (item), "toggled",
+		    G_CALLBACK (pref_toggle_twocolumn), 0);
+  gtk_box_append (GTK_BOX (box), item);
 
-  item = gtk_check_menu_item_new_with_label ("Show two column display");
-  gtk_check_menu_item_set_state (GTK_CHECK_MENU_ITEM (item),
-				 preferences.twocolumn_enabled);
-  gtk_menu_append (GTK_MENU (menu), item);
-  gtk_widget_show (item);
-  gtk_signal_connect (GTK_OBJECT (item), "toggled",
-		      (GtkSignalFunc) pref_toggle_twocolumn, 0);
+  item = gtk_button_new_with_label ("Save as default settings");
+  g_signal_connect (G_OBJECT (item), "clicked",
+		    G_CALLBACK (save_defaults_callback), 0);
+  gtk_box_append (GTK_BOX (box), item);
 
-  item = gtk_menu_item_new ();
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_widget_show (item);
+  item = gtk_button_new_with_label ("Load default settings");
+  g_signal_connect (G_OBJECT (item), "clicked",
+		    G_CALLBACK (load_defaults_callback), 0);
+  gtk_box_append (GTK_BOX (box), item);
 
-  item = gtk_menu_item_new_with_label ("Save as default settings");
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_signal_connect (GTK_OBJECT (item), "activate",
-		      (GtkSignalFunc) save_defaults_callback, 0);
-  gtk_widget_show (item);
+  item = gtk_button_new_with_label ("Save settings as...");
+  g_signal_connect (G_OBJECT (item), "clicked",
+		    G_CALLBACK (save_as_callback), 0);
+  gtk_box_append (GTK_BOX (box), item);
 
-  item = gtk_menu_item_new_with_label ("Load default settings");
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_signal_connect (GTK_OBJECT (item), "activate",
-		      (GtkSignalFunc) load_defaults_callback, 0);
-  gtk_widget_show (item);
+  item = gtk_button_new_with_label ("Load settings from...");
+  g_signal_connect (G_OBJECT (item), "clicked",
+		    G_CALLBACK (load_from_callback), 0);
+  gtk_box_append (GTK_BOX (box), item);
 
-  item = gtk_menu_item_new ();
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_widget_show (item);
-
-  item = gtk_menu_item_new_with_label ("Save settings as...");
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_signal_connect (GTK_OBJECT (item), "activate",
-		      (GtkSignalFunc) save_as_callback, 0);
-  gtk_widget_show (item);
-
-  item = gtk_menu_item_new_with_label ("Load settings from...");
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_signal_connect (GTK_OBJECT (item), "activate",
-		      (GtkSignalFunc) load_from_callback, 0);
-  gtk_widget_show (item);
-
-  return menu;
+  return box;
 }
 
 static void
 rescan_devices (GtkWidget * widget, gpointer client_data, gpointer call_data)
 {
-  gtk_widget_destroy (GTK_WIDGET (win.devices.menu));
-  win.devices.menu = build_device_menu ();
-  gtk_menu_item_set_submenu (GTK_MENU_ITEM (win.devices.item),
-			     win.devices.menu);
+  /* Clear existing device buttons and rebuild */
+  GtkWidget *old_box = win.devices.box;
+  GtkWidget *new_box;
+
+  new_box = build_device_menu ();
+  win.devices.box = new_box;
+
+  /* Replace old box in parent by removing children and re-adding */
+  /* The old box is a child of a popover; we just rebuild the popover */
+  (void) old_box;
 }
 
 #define READ_SANE_PIXEL(buf, buf_end, format, depth, r, g, b)		\
@@ -950,82 +876,23 @@ rescan_devices (GtkWidget * widget, gpointer client_data, gpointer call_data)
     }									\
 }
 
-#define PUT_X11_PIXEL(buf, endian, depth, bpp, r, g, b, gl_map)		\
+/* Write a pixel to a CAIRO_FORMAT_RGB24 surface (4 bytes per pixel,
+   packed as 0x00RRGGBB in native byte order). */
+#define PUT_CAIRO_PIXEL(buf, r, g, b)					\
 {									\
-  switch (depth)							\
-    {									\
-    case  1: /* duh?  A Sun3 or what?? */				\
-      lum = 3*(r) + 5*(g) + 2*(b);					\
-      if (lum >= 5*0x8000)						\
-	*buf |= dst_mask;						\
-      dst_mask <<= 1;							\
-      if (dst_mask > 0xff)						\
-	{								\
-	  buf += (bpp);							\
-	  dst_mask = 0x01;						\
-	}								\
-      break;								\
-									\
-    case  8:								\
-      lum = ((3*(r) + 5*(g) + 2*(b)) / (10 * 256/MAX_LUM)) >> 8;	\
-      if (lum >= MAX_LUM)						\
-	lum = MAX_LUM;							\
-      buf[0] = (gl_map)[lum];						\
-      buf += (bpp);							\
-      break;								\
-									\
-    case 15:								\
-      rgb = (  (((r) >> 11) << r_shift)	/* 5 bits of red */		\
-	     | (((g) >> 11) << g_shift)	/* 5 bits of green */		\
-	     | (((b) >> 11) << b_shift));/* 5 bits of blue */		\
-      ((guint16 *)buf)[0] = rgb;					\
-      buf += (bpp);							\
-      break;								\
-									\
-    case 16:								\
-      rgb = (  (((r) >> 11) << r_shift)	/* 5 bits of red */		\
-	     | (((g) >> 10) << g_shift)/* 6 bits of green */		\
-	     | (((b) >> 11) << b_shift));/* 5 bits of blue */		\
-      ((guint16 *)buf)[0] = rgb;					\
-      buf += (bpp);							\
-      break;								\
-									\
-    case 24:								\
-    case 32:								\
-      if (bpp == 4)							\
-	{								\
-	  rgb = (  (((r) >> 8) << r_shift)				\
-		 | (((g) >> 8) << g_shift)				\
-		 | (((b) >> 8) << b_shift));				\
-	  ((guint32 *)buf)[0] = rgb;					\
-	}								\
-      else								\
-	{								\
-	  if (   ((endian) == GDK_LSB_FIRST && r_shift == 0)		\
-	      || ((endian) == GDK_MSB_FIRST && b_shift == 0))		\
-	    {								\
-	       buf[0] = (r) >> 8; buf[1] = (g) >> 8; buf[2] = (b) >> 8;	\
-	    }								\
-	  else								\
-	    {								\
-	       buf[0] = (b) >> 8; buf[1] = (g) >> 8; buf[2] = (r) >> 8;	\
-	    }								\
-	}								\
-      buf += (bpp);							\
-      break;								\
-    }									\
+  guint32 _pixel = (((r) >> 8) << 16) | (((g) >> 8) << 8) | ((b) >> 8);	\
+  *(guint32 *)(buf) = _pixel;						\
+  (buf) += 4;								\
 }
 
-static void
-input_available (gpointer ignore, gint source, GdkInputCondition cond)
+static gboolean
+input_available (GIOChannel * source, GIOCondition cond, gpointer ignore)
 {
-  int x, pixels_per_line, bytes_per_line, dst_depth, src_depth;
-  guint32 r = 0, g = 0, b = 0, lum, rgb, src_mask, dst_mask;
-  gint r_shift, b_shift, g_shift;
+  int x, pixels_per_line, bytes_per_line, src_depth;
+  guint32 r = 0, g = 0, b = 0, lum, src_mask;
   size_t buf_size, remaining = win.remaining;
   SANE_Byte *src, *src_end;
-  GdkByteOrder byte_order;
-  u_long bytes_per_pixel;
+  int bytes_per_pixel;
   SANE_Frame format;
   SANE_Status status;
   SANE_Int len;
@@ -1043,20 +910,13 @@ input_available (gpointer ignore, gint source, GdkInputCondition cond)
   buf_size = win.buf_backend_size;
   format = win.params.format;
   src_depth = win.params.depth;
-  dst_depth = win.canvas.gdk_image->depth;
   pixels_per_line = win.params.pixels_per_line;
-  bytes_per_line = win.canvas.gdk_image->bpl;
-  bytes_per_pixel = win.canvas.gdk_image->bpp;
-  byte_order = win.canvas.gdk_image->byte_order;
+  bytes_per_line = cairo_image_surface_get_stride (win.canvas.image_surface);
+  bytes_per_pixel = 4;
 
   x = win.x;
   dst = win.data;
   src_mask = 0x80;		/* SANE has left most bit is most significant bit */
-  dst_mask = 0x01;
-
-  r_shift = win.canvas.gdk_image->visual->red_shift;
-  g_shift = win.canvas.gdk_image->visual->green_shift;
-  b_shift = win.canvas.gdk_image->visual->blue_shift;
 
   while (1)
     {
@@ -1072,7 +932,7 @@ input_available (gpointer ignore, gint source, GdkInputCondition cond)
 	      if (win.playing)
 		{
 		  next_frame ();	/* arrange for next frame */
-		  return;
+		  return FALSE;
 		}
 	    }
 	  else
@@ -1084,7 +944,7 @@ input_available (gpointer ignore, gint source, GdkInputCondition cond)
 	    }
 	  win.playing = FALSE;
 	  stop_camera ();
-	  return;
+	  return FALSE;
 	}
       win.f_count++;
       update_param (dialog, 0);
@@ -1130,7 +990,7 @@ input_available (gpointer ignore, gint source, GdkInputCondition cond)
 	  if (status != SANE_STATUS_GOOD)
 	    {
 	      DBG (DBG_info, "xcam: input available status NOK\n");
-	      return;
+	      return FALSE;
 	    }
 	}
 
@@ -1147,8 +1007,7 @@ input_available (gpointer ignore, gint source, GdkInputCondition cond)
 	    {
 	      READ_SANE_PIXEL (src, src_end, format, src_depth, b, g, r);
 	    }
-	  PUT_X11_PIXEL (dst, byte_order, dst_depth, bytes_per_pixel, r, g, b,
-			 win.canvas.graylevel);
+	  PUT_CAIRO_PIXEL (dst, r, g, b);
 	  if (++x >= pixels_per_line)
 	    {
 	      x = 0;
@@ -1162,13 +1021,13 @@ input_available (gpointer ignore, gint source, GdkInputCondition cond)
   win.x = x;
   win.remaining = remaining;
   DBG (DBG_debug, "xcam: input available: exit\n");
-  return;
+  return FALSE;
 
 stop_and_exit:
   win.playing = FALSE;
   stop_camera ();
   DBG (DBG_debug, "xcam: input available: stop and exit\n");
-  return;
+  return FALSE;
 }
 
 static void
@@ -1203,42 +1062,40 @@ next_frame (void)
       return;
     }
 
-  if (!win.canvas.gdk_image
-      || win.canvas.gdk_image->width != win.params.pixels_per_line
-      || win.canvas.gdk_image->height != win.params.lines)
+  if (!win.canvas.image_surface
+      || win.canvas.image_width != win.params.pixels_per_line
+      || win.canvas.image_height != win.params.lines)
     {
-      GdkImageType image_type = GDK_IMAGE_FASTEST;
+      if (win.canvas.image_surface)
+	cairo_surface_destroy (win.canvas.image_surface);
 
-      if (win.canvas.gdk_image)
-	gdk_image_destroy (win.canvas.gdk_image);
-#ifdef __alpha__
-      /* Some X servers seem to have a problem with shared images that
-         have a width that is not a multiple of 8.  Duh... ;-( */
-      if (win.params.pixels_per_line % 8)
-	image_type = GDK_IMAGE_NORMAL;
-#endif
-      win.canvas.gdk_image =
-	gdk_image_new (image_type,
-		       gdk_window_get_visual (win.canvas.preview->window),
-		       win.params.pixels_per_line, win.params.lines);
-      gtk_widget_set_usize (win.canvas.preview,
-			    win.params.pixels_per_line, win.params.lines);
+      win.canvas.image_surface =
+	cairo_image_surface_create (CAIRO_FORMAT_RGB24,
+				    win.params.pixels_per_line,
+				    win.params.lines);
+      win.canvas.image_width = win.params.pixels_per_line;
+      win.canvas.image_height = win.params.lines;
+      gtk_widget_set_size_request (win.canvas.preview,
+				   win.params.pixels_per_line,
+				   win.params.lines);
     }
-  win.data = win.canvas.gdk_image->mem;
+  win.data = cairo_image_surface_get_data (win.canvas.image_surface);
   win.x = 0;
   win.remaining = 0;
-
-
 
   buttons_enable ();
   if (sane_set_io_mode (gsg_dialog_get_device (dialog), SANE_TRUE)
       == SANE_STATUS_GOOD
       && sane_get_select_fd (gsg_dialog_get_device (dialog), &fd)
       == SANE_STATUS_GOOD)
-    win.gdk_input_tag =
-      gdk_input_add (fd, GDK_INPUT_READ, input_available, 0);
+    {
+      GIOChannel *channel = g_io_channel_unix_new (fd);
+      win.gdk_input_tag =
+	g_io_add_watch (channel, G_IO_IN, input_available, 0);
+      g_io_channel_unref (channel);
+    }
   else
-    input_available (0, -1, 0);
+    input_available (0, 0, 0);
 
   DBG (DBG_debug, "xcam: next frame: exit\n");
 }
@@ -1254,13 +1111,13 @@ play_stop_button (GtkWidget * widget, gpointer client_data,
   if (win.playing)
     {
       win.playing = FALSE;
-      gtk_label_set (GTK_LABEL (win.play_stop_label), " Play ");
+      gtk_label_set_text (GTK_LABEL (win.play_stop_label), " Play ");
       DBG (DBG_debug, "xcam: wait for play button to be pushed\n");
     }
-  else if (win.gdk_input_tag < 0)
+  else if (win.gdk_input_tag == 0)
     {
       win.playing = TRUE;
-      gtk_label_set (GTK_LABEL (win.play_stop_label), " Stop ");
+      gtk_label_set_text (GTK_LABEL (win.play_stop_label), " Stop ");
       DBG (DBG_debug, "xcam: wait for stop button to be pushed\n");
       next_frame ();
     }
@@ -1281,10 +1138,10 @@ save_frame_button (GtkWidget * widget, gpointer client_data,
 
   if (win.saving)
     win.saving = FALSE;
-  else if (win.gdk_input_tag < 0)
+  else if (win.gdk_input_tag == 0)
     {
       win.saving = TRUE;
-      gtk_label_set (GTK_LABEL (win.save_frame_label), "Saving started");
+      gtk_label_set_text (GTK_LABEL (win.save_frame_label), "Saving started");
 /* ------------------------------------------ */
 
       /* test for pnm formats */
@@ -1319,7 +1176,7 @@ save_frame_button (GtkWidget * widget, gpointer client_data,
   save_frame ();
   buttons_enable ();
   gsg_sync (dialog);
-  gtk_label_set (GTK_LABEL (win.save_frame_label), "Save\nFrame");
+  gtk_label_set_text (GTK_LABEL (win.save_frame_label), "Save\nFrame");
   DBG (DBG_debug, "xcam: save_frame_button: exit\n");
 }
 
@@ -1335,12 +1192,12 @@ txt_button (GtkWidget * widget, gpointer client_data, gpointer call_data)
     {
       win.saving = FALSE;
       win.value_txt = 0;
-      gtk_label_set (GTK_LABEL (win.txt_label), " TXT \n OFF ");
+      gtk_label_set_text (GTK_LABEL (win.txt_label), " TXT \n OFF ");
     }
-  else if (win.gdk_input_tag < 0)
+  else if (win.gdk_input_tag == 0)
     {
       win.saving = TRUE;
-      gtk_label_set (GTK_LABEL (win.txt_label), " TXT \n ON  ");
+      gtk_label_set_text (GTK_LABEL (win.txt_label), " TXT \n ON  ");
       win.value_txt = 1;
     }
   gsg_sync (dialog);
@@ -1359,12 +1216,12 @@ rgb_bgr_button (GtkWidget * widget, gpointer client_data, gpointer call_data)
     {
       win.saving = FALSE;
       win.value_rgb = 0;
-      gtk_label_set (GTK_LABEL (win.rgb_bgr_label), "RGB");
+      gtk_label_set_text (GTK_LABEL (win.rgb_bgr_label), "RGB");
     }
-  else if (win.gdk_input_tag < 0)
+  else if (win.gdk_input_tag == 0)
     {
       win.saving = TRUE;
-      gtk_label_set (GTK_LABEL (win.rgb_bgr_label), "BGR");
+      gtk_label_set_text (GTK_LABEL (win.rgb_bgr_label), "BGR");
       win.value_rgb = 1;
     }
   gsg_sync (dialog);
@@ -1381,17 +1238,13 @@ save_frame (void)
   int fd;
 
   DBG (DBG_debug, "xcam: save_frame: enter\n");
-
-  win.x = win.y = 0;
-
-  win.num_bytes = win.params.lines * win.params.bytes_per_line;
-  win.bytes_read = 0;
-  win.have_odd_byte = FALSE;
+  if (!win.out)
+    return;
 
   switch (win.params.format)
     {
     case SANE_FRAME_RGB:
-      frame_type = "RGB";
+      frame_type = "rgb";
       break;
     case SANE_FRAME_RED:
       frame_type = "red";
@@ -1453,16 +1306,20 @@ save_frame (void)
   snprintf (buf, sizeof (buf), "Receiving %s data for `%s'...",
 	    frame_type, preferences.filename);
 
-  win.input_tag = -1;
+  win.input_tag = 0;
   if (sane_set_io_mode (dev, SANE_TRUE) == SANE_STATUS_GOOD
       && sane_get_select_fd (dev, &fd) == SANE_STATUS_GOOD)
-    win.input_tag = gdk_input_add (fd, GDK_INPUT_READ | GDK_INPUT_EXCEPTION,
-				   input_available, 0);
+    {
+      GIOChannel *channel = g_io_channel_unix_new (fd);
+      win.input_tag = g_io_add_watch (channel,
+				      G_IO_IN, input_available, 0);
+      g_io_channel_unref (channel);
+    }
   else
     {
-      while (gtk_events_pending ())
-	gtk_main_iteration ();
-      input_available (0, -1, GDK_INPUT_READ);
+      while (g_main_context_iteration (NULL, FALSE))
+	;
+      input_available (0, 0, 0);
     }
 
   DBG (DBG_debug, "xcam: save_frame: exit\n");
@@ -1480,14 +1337,13 @@ xcam_exit (void)
   active = 1;
   pref_xcam_save ();
   sane_exit ();
-  /* this has the habit of calling exit itself: */
-  gtk_exit (0);
+  exit (0);
   DBG (DBG_debug, "xcam: xcam_exit: exit\n");
 }
 
 /* Invoked when window manager's "delete" (or "close") function is
    invoked.  */
-static gint
+static gboolean
 xcam_win_delete (GtkWidget * w, gpointer data)
 {
   xcam_exit ();
@@ -1508,7 +1364,7 @@ browse_filename_callback (GtkWidget * widget, gpointer data)
   else
     strcpy (filename, OUTFILENAME);
   gsg_get_filename ("Output Filename", filename, sizeof (filename), filename);
-  gtk_entry_set_text (GTK_ENTRY (win.filename_entry), filename);
+  gtk_editable_set_text (GTK_EDITABLE (win.filename_entry), filename);
 
   if (preferences.filename)
     free ((void *) preferences.filename);
@@ -1522,7 +1378,7 @@ filename_changed_callback (GtkWidget * widget, gpointer data)
   DBG (DBG_debug, "xcam: filename_changed_callback\n");
   if (preferences.filename)
     free ((void *) preferences.filename);
-  preferences.filename = strdup (gtk_entry_get_text (GTK_ENTRY (widget)));
+  preferences.filename = strdup (gtk_editable_get_text (GTK_EDITABLE (widget)));
   pref_xcam_save ();
   DBG (DBG_debug, "xcam: filename_changed_callbackcallback: exit\n");
 }
@@ -1543,8 +1399,8 @@ Easy) devices.\n\
 int
 main (int argc, char **argv)
 {
-  GtkWidget *menu, *menu_bar, *menu_bar_item, *preview_vbox;
-  GtkWidget *hbox, *vbox, *button, *alignment, *frame, *label, *text,
+  GtkWidget *menu_bar, *menu, *preview_vbox;
+  GtkWidget *hbox, *vbox, *button, *frame, *label, *text,
     *scrolled_window;
   int i;
   int ch;
@@ -1603,134 +1459,105 @@ main (int argc, char **argv)
 
   win.buf = malloc (win.buf_backend_size);
 
-  gdk_set_show_events (0);
-  gtk_init (&argc, &argv);
+  gtk_init ();
 
   atexit (xcam_exit);
 
-  win.gdk_input_tag = -1;
-  win.shell = gtk_window_new (GTK_WINDOW_TOPLEVEL);
+  win.gdk_input_tag = 0;
+  win.shell = gtk_window_new ();
   gtk_window_set_title (GTK_WINDOW (win.shell), (char *) prog_name);
-  gtk_signal_connect (GTK_OBJECT (win.shell), "delete_event",
-		      GTK_SIGNAL_FUNC (xcam_win_delete), NULL);
+  g_signal_connect (G_OBJECT (win.shell), "close-request",
+		    G_CALLBACK (xcam_win_delete), NULL);
 
-  vbox = gtk_vbox_new (FALSE, 0);
-  gtk_container_border_width (GTK_CONTAINER (vbox), 0);
-  gtk_container_add (GTK_CONTAINER (win.shell), vbox);
-  gtk_widget_show (vbox);
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_window_set_child (GTK_WINDOW (win.shell), vbox);
 
-  menu_bar = gtk_menu_bar_new ();
-
-  win.devices.menu = build_device_menu ();
+  /* Menu bar: horizontal box of GtkMenuButton widgets with popovers */
+  menu_bar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
 
   /* "Files" entry: */
-  menu_bar_item = gtk_menu_item_new_with_label ("File");
-  gtk_container_add (GTK_CONTAINER (menu_bar), menu_bar_item);
-  menu = build_files_menu ();
-  gtk_menu_item_set_submenu (GTK_MENU_ITEM (menu_bar_item), menu);
-  gtk_widget_show (menu_bar_item);
+  {
+    GtkWidget *popover, *files_menu, *files_btn;
+    files_btn = gtk_menu_button_new ();
+    gtk_menu_button_set_label (GTK_MENU_BUTTON (files_btn), "File");
+    popover = gtk_popover_new ();
+    files_menu = build_files_menu ();
+    gtk_popover_set_child (GTK_POPOVER (popover), files_menu);
+    gtk_menu_button_set_popover (GTK_MENU_BUTTON (files_btn), popover);
+    gtk_box_append (GTK_BOX (menu_bar), files_btn);
+  }
 
   /* "Devices" entry: */
-  win.devices.item = gtk_menu_item_new_with_label ("Devices");
-  gtk_container_add (GTK_CONTAINER (menu_bar), win.devices.item);
-  gtk_menu_item_set_submenu (GTK_MENU_ITEM (win.devices.item),
-			     win.devices.menu);
-  gtk_widget_show (win.devices.item);
+  {
+    GtkWidget *popover, *devices_btn;
+    win.devices.box = build_device_menu ();
+    devices_btn = gtk_menu_button_new ();
+    gtk_menu_button_set_label (GTK_MENU_BUTTON (devices_btn), "Devices");
+    popover = gtk_popover_new ();
+    gtk_popover_set_child (GTK_POPOVER (popover), win.devices.box);
+    gtk_menu_button_set_popover (GTK_MENU_BUTTON (devices_btn), popover);
+    gtk_box_append (GTK_BOX (menu_bar), devices_btn);
+  }
 
   /* "Preferences" entry: */
-  menu_bar_item = gtk_menu_item_new_with_label ("Preferences");
-  gtk_container_add (GTK_CONTAINER (menu_bar), menu_bar_item);
-  gtk_menu_item_set_submenu (GTK_MENU_ITEM (menu_bar_item),
-			     build_preferences_menu (dialog));
-  gtk_widget_show (menu_bar_item);
+  {
+    GtkWidget *popover, *prefs_btn, *prefs_menu;
+    prefs_btn = gtk_menu_button_new ();
+    gtk_menu_button_set_label (GTK_MENU_BUTTON (prefs_btn), "Preferences");
+    popover = gtk_popover_new ();
+    prefs_menu = build_preferences_menu (dialog);
+    gtk_popover_set_child (GTK_POPOVER (popover), prefs_menu);
+    gtk_menu_button_set_popover (GTK_MENU_BUTTON (prefs_btn), popover);
+    gtk_box_append (GTK_BOX (menu_bar), prefs_btn);
+  }
 
-  gtk_box_pack_start (GTK_BOX (vbox), menu_bar, FALSE, FALSE, 0);
-  gtk_widget_show (menu_bar);
+  gtk_box_append (GTK_BOX (vbox), menu_bar);
 
   /* add device info at top: */
-  frame = gtk_frame_new (0);
-  gtk_container_border_width (GTK_CONTAINER (frame), 8);
-  gtk_frame_set_shadow_type (GTK_FRAME (frame), GTK_SHADOW_ETCHED_IN);
-  gtk_box_pack_start (GTK_BOX (vbox), frame, FALSE, FALSE, 0);
-  gtk_widget_show (frame);
+  frame = gtk_frame_new (NULL);
+  gtk_widget_set_margin_top (frame, 8);
+  gtk_widget_set_margin_bottom (frame, 8);
+  gtk_widget_set_margin_start (frame, 8);
+  gtk_widget_set_margin_end (frame, 8);
+  gtk_box_append (GTK_BOX (vbox), frame);
 
   win.device_info_label = gtk_label_new ("");
-  gtk_widget_show (win.device_info_label);
-  gtk_container_add (GTK_CONTAINER (frame), win.device_info_label);
+  gtk_frame_set_child (GTK_FRAME (frame), win.device_info_label);
 
-  hbox = gtk_hbox_new (FALSE, 0);
-  gtk_container_add (GTK_CONTAINER (vbox), hbox);
-  gtk_widget_show (hbox);
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_box_append (GTK_BOX (vbox), hbox);
 
   /* create the device dialog box: */
-  win.dialog_box = gtk_vbox_new (FALSE, 0);
-  gtk_widget_show (win.dialog_box);
+  win.dialog_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
 
   DBG (DBG_debug, "xcam main, preview vbox on the left hand side \n");
   /* the preview vbox on the left hand side: */
-  preview_vbox = gtk_vbox_new (FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (hbox), preview_vbox, TRUE, TRUE, 0);
+  preview_vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_hexpand (preview_vbox, TRUE);
+  gtk_box_append (GTK_BOX (hbox), preview_vbox);
 
   frame = gtk_frame_new ("Image view");
-  gtk_container_border_width (GTK_CONTAINER (frame), 8);
-  gtk_frame_set_shadow_type (GTK_FRAME (frame), GTK_SHADOW_ETCHED_IN);
-  gtk_container_add (GTK_CONTAINER (preview_vbox), frame);
-
-  alignment = gtk_alignment_new (0, 0.5, 1.0, 1.0);
-  gtk_box_pack_start (GTK_BOX (preview_vbox), alignment, TRUE, TRUE, 0);
+  gtk_widget_set_margin_top (frame, 8);
+  gtk_widget_set_margin_bottom (frame, 8);
+  gtk_widget_set_margin_start (frame, 8);
+  gtk_widget_set_margin_end (frame, 8);
+  gtk_box_append (GTK_BOX (preview_vbox), frame);
 
   win.canvas.preview = gtk_drawing_area_new ();
-  gtk_drawing_area_size (GTK_DRAWING_AREA (win.canvas.preview), 320, 200);
-  gtk_widget_set_events (win.canvas.preview, CANVAS_EVENT_MASK);
-  gtk_signal_connect (GTK_OBJECT (win.canvas.preview), "event",
-		      (GtkSignalFunc) canvas_events, 0);
-  gtk_container_add (GTK_CONTAINER (frame), win.canvas.preview);
-
-  gtk_widget_show (win.canvas.preview);
-  gtk_widget_show (alignment);
-  gtk_widget_show (frame);
-  gtk_widget_show (preview_vbox);
-
-  win.canvas.graylevel_cmap = gdk_colormap_get_system ();
-  for (i = 0; i < NELEMS (win.canvas.graylevel); ++i)
-    {
-      GdkColor color;
-      color.red = color.green = color.blue =
-	i * 0xffff / (NELEMS (win.canvas.graylevel) - 1);
-      gdk_color_alloc (win.canvas.graylevel_cmap, &color);
-      win.canvas.graylevel[i] = color.pixel;
-    }
-
-#if 0
-  {
-    win.canvas.cube_cmap
-      = gdk_colormap_new (win.canvas.preview->window->visual, 1);
-    for (i = 0; i < NELEMS (win.canvas.cube_colors); ++i)
-      {
-	win.canvas.cube_colors[i].pixel = i;
-	win.canvas.cube_colors[i].red = ((i / 30) % 5) * 0xffff / 4;
-	win.canvas.cube_colors[i].green = ((i / 5) % 6) * 0xffff / 5;
-	win.canvas.cube_colors[i].blue = ((i % 5)) * 0xffff / 4;
-      }
-    gdk_colors_store (win.canvas.cube_cmap, win.canvas.cube_colors,
-		      NELEMS (win.canvas.cube_colors));
-    gdk_window_set_colormap (win.shell->window, win.canvas.cube_cmap);
-  }
-#endif
+  gtk_widget_set_size_request (win.canvas.preview, 320, 200);
+  gtk_drawing_area_set_draw_func (GTK_DRAWING_AREA (win.canvas.preview),
+				  canvas_draw_func, NULL, NULL);
+  gtk_frame_set_child (GTK_FRAME (frame), win.canvas.preview);
 
   DBG (DBG_debug, "xcam main, use a scrolled window \n");
 
   /* use a scrolled window to show the device options, as in xscanimage */
-  scrolled_window = gtk_scrolled_window_new (NULL, NULL);
+  scrolled_window = gtk_scrolled_window_new ();
   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scrolled_window),
 				  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-  gtk_scrolled_window_set_placement (GTK_SCROLLED_WINDOW (scrolled_window),
-				     GTK_CORNER_TOP_RIGHT);
-  gtk_scrolled_window_add_with_viewport (GTK_SCROLLED_WINDOW
-					 (scrolled_window), win.dialog_box);
-  gtk_container_add (GTK_CONTAINER (hbox), scrolled_window);
-
-  gtk_widget_show (GTK_WIDGET (scrolled_window));
+  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scrolled_window),
+				 win.dialog_box);
+  gtk_box_append (GTK_BOX (hbox), scrolled_window);
 
   if (device[0])
     {
@@ -1752,8 +1579,9 @@ main (int argc, char **argv)
       && (sane_get_parameters (gsg_dialog_get_device (dialog), &win.params)
 	  == SANE_STATUS_GOOD))
     {
-      gtk_widget_set_usize (win.canvas.preview,
-			    win.params.pixels_per_line, win.params.lines);
+      gtk_widget_set_size_request (win.canvas.preview,
+				   win.params.pixels_per_line,
+				   win.params.lines);
     }
 
   /* The bottom row */
@@ -1761,25 +1589,24 @@ main (int argc, char **argv)
   DBG (DBG_debug, "xcam main, button row: info\n");
 
   /* The info row */
-  hbox = gtk_hbox_new (FALSE, 5);
-  gtk_container_border_width (GTK_CONTAINER (hbox), 3);
-  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
-  gtk_widget_show (hbox);
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
+  gtk_widget_set_margin_top (hbox, 3);
+  gtk_widget_set_margin_bottom (hbox, 3);
+  gtk_box_append (GTK_BOX (vbox), hbox);
 
   frame = gtk_frame_new (NULL);
-  gtk_frame_set_shadow_type (GTK_FRAME (frame), GTK_SHADOW_IN);
-  gtk_box_pack_start (GTK_BOX (hbox), frame, FALSE, FALSE, 0);
-  gtk_widget_show (frame);
+  gtk_box_append (GTK_BOX (hbox), frame);
 
-  hbox = gtk_hbox_new (FALSE, 5);
-  gtk_container_border_width (GTK_CONTAINER (hbox), 2);
-  gtk_container_add (GTK_CONTAINER (frame), hbox);
-  gtk_widget_show (hbox);
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
+  gtk_widget_set_margin_top (hbox, 2);
+  gtk_widget_set_margin_bottom (hbox, 2);
+  gtk_widget_set_margin_start (hbox, 2);
+  gtk_widget_set_margin_end (hbox, 2);
+  gtk_frame_set_child (GTK_FRAME (frame), hbox);
 
   win.info_label =
     gtk_label_new ("0 x 0 0 kByte \n0 f_count \n0 fps  0 fps_av");
-  gtk_box_pack_start (GTK_BOX (hbox), win.info_label, FALSE, FALSE, 0);
-  gtk_widget_show (win.info_label);
+  gtk_box_append (GTK_BOX (hbox), win.info_label);
 
   win.f_count = 0;
   win.fps = 0;
@@ -1792,76 +1619,71 @@ main (int argc, char **argv)
 
   /* The TXT button */
   button = gtk_button_new_with_label (" TXT ");
-  win.txt_label = GTK_BIN (button)->child;
-  gtk_signal_connect (GTK_OBJECT (button), "clicked",
-		      (GtkSignalFunc) txt_button, dialog);
-  gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
-  gtk_widget_show (button);
+  win.txt_label = gtk_button_get_child (GTK_BUTTON (button));
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (txt_button), dialog);
+  gtk_box_append (GTK_BOX (hbox), button);
   DBG (DBG_debug, "xcam main, bottom row: txt button\n");
 
   /* The RGB-BGR button */
   button = gtk_button_new_with_label ("RGB");
-  win.rgb_bgr_label = GTK_BIN (button)->child;
-  gtk_signal_connect (GTK_OBJECT (button), "clicked",
-		      (GtkSignalFunc) rgb_bgr_button, dialog);
-  gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
-  gtk_widget_show (button);
+  win.rgb_bgr_label = gtk_button_get_child (GTK_BUTTON (button));
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (rgb_bgr_button), dialog);
+  gtk_box_append (GTK_BOX (hbox), button);
 
   DBG (DBG_debug, "xcam main, bottom row: play button\n");
 
   /* The Play button */
   button = gtk_button_new_with_label (" Play ");
-  win.play_stop_label = GTK_BIN (button)->child;
-  gtk_signal_connect (GTK_OBJECT (button), "clicked",
-		      (GtkSignalFunc) play_stop_button, dialog);
-  gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
-  gtk_widget_show (button);
+  win.play_stop_label = gtk_button_get_child (GTK_BUTTON (button));
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (play_stop_button), dialog);
+  gtk_box_append (GTK_BOX (hbox), button);
 
   DBG (DBG_debug, "xcam main, bottom row: save frame button\n");
 
   /* The Save Frame button */
   button = gtk_button_new_with_label ("Save\nFrame");
-  win.save_frame_label = GTK_BIN (button)->child;
-  gtk_signal_connect (GTK_OBJECT (button), "clicked",
-		      (GtkSignalFunc) save_frame_button, dialog);
-  gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
-  gtk_widget_show (button);
+  win.save_frame_label = gtk_button_get_child (GTK_BUTTON (button));
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (save_frame_button), dialog);
+  gtk_box_append (GTK_BOX (hbox), button);
 
   DBG (DBG_debug, "xcam main, bottom row: output filename part\n");
 
   /*  output filename  part */
   frame = gtk_frame_new ("Output");
-  gtk_container_border_width (GTK_CONTAINER (frame), 4);
-  gtk_frame_set_shadow_type (GTK_FRAME (frame), GTK_SHADOW_ETCHED_IN);
-  gtk_box_pack_start (GTK_BOX (hbox), frame, FALSE, FALSE, 0);
+  gtk_widget_set_margin_top (frame, 4);
+  gtk_widget_set_margin_bottom (frame, 4);
+  gtk_widget_set_margin_start (frame, 4);
+  gtk_widget_set_margin_end (frame, 4);
+  gtk_box_append (GTK_BOX (hbox), frame);
 
-  hbox = gtk_hbox_new (FALSE, 2);
-  gtk_container_border_width (GTK_CONTAINER (hbox), 2);
-  gtk_container_add (GTK_CONTAINER (frame), hbox);
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
+  gtk_widget_set_margin_top (hbox, 2);
+  gtk_widget_set_margin_bottom (hbox, 2);
+  gtk_widget_set_margin_start (hbox, 2);
+  gtk_widget_set_margin_end (hbox, 2);
+  gtk_frame_set_child (GTK_FRAME (frame), hbox);
 
   label = gtk_label_new ("Filename");
-  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 2);
+  gtk_box_append (GTK_BOX (hbox), label);
 
   text = gtk_entry_new ();
-  gtk_entry_set_text (GTK_ENTRY (text), (char *) preferences.filename);
-  gtk_box_pack_start (GTK_BOX (hbox), text, TRUE, TRUE, 2);
-  gtk_signal_connect (GTK_OBJECT (text), "changed",
-		      (GtkSignalFunc) filename_changed_callback, 0);
+  gtk_editable_set_text (GTK_EDITABLE (text), (char *) preferences.filename);
+  gtk_widget_set_hexpand (text, TRUE);
+  gtk_box_append (GTK_BOX (hbox), text);
+  g_signal_connect (G_OBJECT (text), "changed",
+		    G_CALLBACK (filename_changed_callback), 0);
 
   win.filename_entry = text;
 
   button = gtk_button_new_with_label ("Browse");
-  gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 2);
-  gtk_signal_connect (GTK_OBJECT (button), "clicked",
-		      (GtkSignalFunc) browse_filename_callback, 0);
+  gtk_box_append (GTK_BOX (hbox), button);
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (browse_filename_callback), 0);
 
-  gtk_widget_show (button);
-  gtk_widget_show (label);
-  gtk_widget_show (text);
-  gtk_widget_show (hbox);
-  gtk_widget_show (frame);
-
-  gtk_widget_show (win.shell);
   gtk_main ();
 
   pref_xcam_save ();

@@ -33,7 +33,7 @@ INSTALL_DATA = @INSTALL_DATA@
 
 CC = @CC@
 INCLUDES = -I. -I$(srcdir) -I$(top_builddir)/include -I$(top_srcdir)/include \
-	@INCLUDES@ @GTK_CFLAGS@ @GIMP_CFLAGS@
+	@INCLUDES@ @GTK_CFLAGS@ 
 DEFS        = @DEFS@
 CPPFLAGS    = @CPPFLAGS@
 CFLAGS      = @CFLAGS@ @SANE_CFLAGS@
@@ -41,7 +41,6 @@ LDFLAGS     = @LDFLAGS@ @SANE_LDFLAGS@
 LIBS        = @LIBS@ @SANE_LIBS@
 GTK_LIBS    = @GTK_LIBS@
 GTK_CFLAGS  = @GTK_CFLAGS@
-GIMP_LIBS   = @GIMP_LIBS@
 
 BINPROGS = @BINPROGS@
 
@@ -94,7 +93,7 @@ uninstall:
 
 xscanimage: $(XSCANIMAGE_OBJS) $(LIBSANEI) $(LIBLIB)
 	$(LINK) $(XSCANIMAGE_OBJS) $(LIBSANEI) \
-		$(LIBLIB) $(GIMP_LIBS) $(GTK_LIBS) $(LIBS)
+		$(LIBLIB) $(GTK_LIBS) $(LIBS)
 
 xcam: $(XCAM_OBJS) $(LIBSANEI) $(LIBLIB)
 	$(LINK) $(XCAM_OBJS) $(LIBSANEI) \

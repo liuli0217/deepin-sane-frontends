@@ -18,16 +18,18 @@
 #ifndef progress_h
 #define progress_h
 
+#include <gtk/gtk.h>
+
 typedef struct Progress_t
   {
-    GtkSignalFunc callback;
+    GCallback callback;
     gpointer callback_data;
     GtkWidget *shell;
     GtkWidget *pbar;
   }
 Progress_t;
 
-extern Progress_t *progress_new (char *, char *, GtkSignalFunc, void *);
+extern Progress_t *progress_new (char *, char *, GCallback, void *);
 extern void progress_free (Progress_t *);
 extern void progress_update (Progress_t *, gfloat);
 

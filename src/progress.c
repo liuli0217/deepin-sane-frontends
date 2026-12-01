@@ -37,41 +37,43 @@ progress_cancel (GtkWidget * widget, gpointer data)
 
 Progress_t *
 progress_new (char *title, char *text,
-	      GtkSignalFunc callback, gpointer callback_data)
+	      GCallback callback, gpointer callback_data)
 {
   GtkWidget *button, *label;
-  GtkBox *vbox, *hbox;
+  GtkWidget *vbox, *hbox;
   Progress_t *p;
 
   p = (Progress_t *) malloc (sizeof (Progress_t));
   p->callback = callback;
 
-  p->shell = gtk_dialog_new ();
-  gtk_widget_set_uposition (p->shell, progress_x, progress_y);
+  p->shell = gtk_window_new ();
   gtk_window_set_title (GTK_WINDOW (p->shell), title);
-  vbox = GTK_BOX (GTK_DIALOG (p->shell)->vbox);
-  hbox = GTK_BOX (GTK_DIALOG (p->shell)->action_area);
 
-  gtk_container_border_width (GTK_CONTAINER (vbox), 7);
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 5);
+  gtk_widget_set_margin_start (vbox, 7);
+  gtk_widget_set_margin_end (vbox, 7);
+  gtk_widget_set_margin_top (vbox, 7);
+  gtk_widget_set_margin_bottom (vbox, 7);
+  gtk_window_set_child (GTK_WINDOW (p->shell), vbox);
 
   label = gtk_label_new (text);
-  gtk_misc_set_alignment (GTK_MISC (label), 0.0, 0.5);
-  gtk_box_pack_start (vbox, label, FALSE, TRUE, 0);
+  gtk_widget_set_halign (label, GTK_ALIGN_START);
+  gtk_widget_set_valign (label, GTK_ALIGN_CENTER);
+  gtk_box_append (GTK_BOX (vbox), label);
 
   p->pbar = gtk_progress_bar_new ();
-  gtk_widget_set_usize (p->pbar, 200, 20);
-  gtk_box_pack_start (vbox, p->pbar, TRUE, TRUE, 0);
+  gtk_widget_set_size_request (p->pbar, 200, 20);
+  gtk_box_append (GTK_BOX (vbox), p->pbar);
+
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
+  gtk_box_append (GTK_BOX (vbox), hbox);
 
   button = gtk_toggle_button_new_with_label ("Cancel");
-  gtk_signal_connect (GTK_OBJECT (button), "clicked",
-		      (GtkSignalFunc) progress_cancel, p);
-  gtk_box_pack_start (hbox, button, TRUE, TRUE, 0);
+  g_signal_connect (G_OBJECT (button), "clicked",
+		    G_CALLBACK (progress_cancel), p);
+  gtk_box_append (GTK_BOX (hbox), button);
 
-  gtk_widget_show (label);
-  gtk_widget_show (p->pbar);
-  gtk_widget_show (button);
-  gtk_widget_show (GTK_WIDGET (p->shell));
-  gtk_progress_bar_update (GTK_PROGRESS_BAR (p->pbar), 0);
+  gtk_progress_bar_set_fraction (GTK_PROGRESS_BAR (p->pbar), 0.0);
   return p;
 }
 
@@ -80,7 +82,7 @@ progress_free (Progress_t * p)
 {
   if (p)
     {
-      gtk_widget_destroy (p->shell);
+      gtk_window_destroy (GTK_WINDOW (p->shell));
       free (p);
     }
 }
@@ -89,5 +91,5 @@ void
 progress_update (Progress_t * p, gfloat newval)
 {
   if (p)
-    gtk_progress_bar_update (GTK_PROGRESS_BAR (p->pbar), newval);
+    gtk_progress_bar_set_fraction (GTK_PROGRESS_BAR (p->pbar), newval);
 }

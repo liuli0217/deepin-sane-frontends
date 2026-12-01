@@ -41,21 +41,11 @@
       coords).
 
    5) The size of the preview window is determined based on the scan
-      surface size:
-
-          If the surface area is specified in pixels and if that size
-	  fits on the screen, we use that size.  In all other cases,
-	  we make the window of a size so that neither the width nor
-	  the height is bigger than some fraction of the screen-size
-	  while preserving the aspect ratio (a surface width or height
-	  of INF implies an aspect ratio of 1).
+      surface size.
 
    6) Given the preview window size and the scan surface size, we
       select the resolution so the acquired preview image just fits
-      in the preview window.  The resulting resolution may be out
-      of range in which case we pick the minum/maximum if there is
-      a range or word-list constraint or a default value if there is
-      no such constraint.
+      in the preview window.
 
    7) Once a preview image has been acquired, we know the size of the
       preview image (in pixels).  An initial scale factor is chosen
@@ -101,20 +91,14 @@
 /* Cut fp conversion routines some slack: */
 #define GROSSLY_DIFFERENT(f1,f2)	(fabs ((f1) - (f2)) > 1e-3)
 
-#ifdef __alpha__
-  /* This seems to be necessary for at least some XFree86 3.1.2
-     servers.  It's known to be necessary for the XF86_TGA server for
-     Linux/Alpha.  Fortunately, it's no great loss so we turn this on
-     by default for now.  */
-# define XSERVER_WITH_BUGGY_VISUALS
-#endif
-
 /* forward declarations */
 static void scan_start (Preview * p);
 static void scan_done (Preview * p);
 
+/* ---- Drawing helpers ---- */
+
 static void
-draw_rect (GdkWindow * win, GdkGC * gc, int coord[4])
+draw_rect_cairo (cairo_t *cr, int coord[4])
 {
   gint x, y, w, h;
 
@@ -132,23 +116,85 @@ draw_rect (GdkWindow * win, GdkGC * gc, int coord[4])
       y = coord[3];
       h = -h;
     }
-  gdk_draw_rectangle (win, gc, FALSE, x, y, w + 1, h + 1);
+  cairo_set_source_rgb (cr, 1.0, 1.0, 0.0);
+  cairo_set_line_width (cr, 1.0);
+  cairo_set_dash (cr, (double[]) {4.0, 4.0}, 2, 0);
+  cairo_rectangle (cr, x, y, w + 1, h + 1);
+  cairo_stroke (cr);
+  cairo_set_dash (cr, NULL, 0, 0);
 }
 
 static void
 draw_selection (Preview * p)
 {
-  if (!p->gc)
-    /* window isn't mapped yet */
-    return;
+  /* Selection is drawn in the draw callback; just queue a redraw */
+  if (p->window)
+    gtk_widget_queue_draw (p->window);
+}
 
-  if (p->previous_selection.active)
-    draw_rect (p->window->window, p->gc, p->previous_selection.coord);
+static void
+preview_draw_func (GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
+{
+  Preview *p = data;
 
+  /* Fill background */
+  cairo_set_source_rgb (cr, 0.0, 0.0, 0.0);
+  cairo_paint (cr);
+
+  /* Draw image data if available */
+  if (p->image_data && p->image_width > 0 && p->image_height > 0)
+    {
+      float xscale, yscale;
+      int src_x, src_y, src_offset;
+      int dst_x, dst_y;
+      cairo_surface_t *img_surface;
+      unsigned char *surface_data;
+      int rowstride;
+
+      get_image_scale (p, &xscale, &yscale);
+
+      rowstride = width * 4;
+      surface_data = malloc (rowstride * height);
+      if (surface_data)
+	{
+	  memset (surface_data, 0, rowstride * height);
+
+	  for (dst_y = 0; dst_y < height; ++dst_y)
+	    {
+	      src_y = (int) (dst_y * yscale + 0.5);
+	      if (src_y >= p->image_height)
+		break;
+	      src_offset = src_y * 3 * p->image_width;
+
+	      for (dst_x = 0; dst_x < width; ++dst_x)
+		{
+		  src_x = (int) (dst_x * xscale + 0.5);
+		  if (src_x >= p->image_width)
+		    break;
+
+		  surface_data[dst_y * rowstride + dst_x * 4 + 0] =
+		    p->image_data[src_offset + 3 * src_x + 0];
+		  surface_data[dst_y * rowstride + dst_x * 4 + 1] =
+		    p->image_data[src_offset + 3 * src_x + 1];
+		  surface_data[dst_y * rowstride + dst_x * 4 + 2] =
+		    p->image_data[src_offset + 3 * src_x + 2];
+		  surface_data[dst_y * rowstride + dst_x * 4 + 3] = 255;
+		}
+	    }
+
+	  img_surface = cairo_image_surface_create_for_data (surface_data,
+							     CAIRO_FORMAT_RGB24,
+							     width, height, rowstride);
+	  cairo_set_source_surface (cr, img_surface, 0, 0);
+	  cairo_paint (cr);
+	  cairo_surface_destroy (img_surface);
+	  free (surface_data);
+	}
+    }
+
+  /* Draw selection rectangle */
   if (p->selection.active)
-    draw_rect (p->window->window, p->gc, p->selection.coord);
-
-  p->previous_selection = p->selection;
+    draw_rect_cairo (cr, p->selection.coord);
 }
 
 static void
@@ -238,70 +284,15 @@ get_image_scale (Preview * p, float *xscalep, float *yscalep)
 static void
 paint_image (Preview * p)
 {
-  float xscale, yscale, src_x, src_y;
-  int dst_x, dst_y, height, x, y, src_offset;
-  gint gwidth, gheight;
-
-  gwidth = p->preview_width;
-  gheight = p->preview_height;
-
-  get_image_scale (p, &xscale, &yscale);
-
-  memset (p->preview_row, 0xff, 3 * gwidth);
-
-  /* don't draw last line unless it's complete: */
-  height = p->image_y;
-  if (p->image_x == 0 && height < p->image_height)
-    ++height;
-
-  /* for now, use simple nearest-neighbor interpolation: */
-  src_offset = 0;
-  src_x = src_y = 0.0;
-  for (dst_y = 0; dst_y < gheight; ++dst_y)
-    {
-      y = (int) (src_y + 0.5);
-      if (y >= height)
-	break;
-      src_offset = y * 3 * p->image_width;
-
-      if (p->image_data)
-	for (dst_x = 0; dst_x < gwidth; ++dst_x)
-	  {
-	    x = (int) (src_x + 0.5);
-	    if (x >= p->image_width)
-	      break;
-
-	    p->preview_row[3 * dst_x + 0] =
-	      p->image_data[src_offset + 3 * x + 0];
-	    p->preview_row[3 * dst_x + 1] =
-	      p->image_data[src_offset + 3 * x + 1];
-	    p->preview_row[3 * dst_x + 2] =
-	      p->image_data[src_offset + 3 * x + 2];
-	    src_x += xscale;
-	  }
-      gtk_preview_draw_row (GTK_PREVIEW (p->window), p->preview_row,
-			    0, dst_y, gwidth);
-      src_x = 0.0;
-      src_y += yscale;
-    }
+  /* In GTK4, we just queue a redraw — the draw callback handles rendering */
+  if (p->window)
+    gtk_widget_queue_draw (p->window);
 }
 
 static void
 display_partial_image (Preview * p)
 {
   paint_image (p);
-
-  if (GTK_WIDGET_DRAWABLE (p->window))
-    {
-      GtkPreview *preview = GTK_PREVIEW (p->window);
-      int src_x, src_y;
-
-      src_x = (p->window->allocation.width - preview->buffer_width) / 2;
-      src_y = (p->window->allocation.height - preview->buffer_height) / 2;
-      gtk_preview_put (preview, p->window->window, p->window->style->black_gc,
-		       src_x, src_y,
-		       0, 0, p->preview_width, p->preview_height);
-    }
 }
 
 static void
@@ -332,22 +323,27 @@ display_image (Preview * p)
 }
 
 static void
-preview_area_resize (GtkWidget * widget)
+preview_area_resize (GtkWidget * widget, GParamSpec *pspec, gpointer data)
 {
+  Preview *p = data;
   float min_x, max_x, min_y, max_y, xscale, yscale, f;
-  Preview *p;
+  int width, height;
+  char buf[64];
 
-  p = gtk_object_get_data (GTK_OBJECT (widget), "PreviewPointer");
+  width = gtk_widget_get_width (widget);
+  height = gtk_widget_get_height (widget);
+  if (width <= 0 || height <= 0)
+    return;
 
-  p->preview_width = widget->allocation.width;
-  p->preview_height = widget->allocation.height;
+  p->preview_width = width;
+  p->preview_height = height;
 
   if (p->preview_row)
     p->preview_row = realloc (p->preview_row, 3 * p->preview_width);
   else
     p->preview_row = malloc (3 * p->preview_width);
 
-  /* set the ruler ranges: */
+  /* set the ruler label ranges: */
 
   min_x = p->surface[GSG_TL_X];
   if (min_x <= -INF)
@@ -384,8 +380,8 @@ preview_area_resize (GtkWidget * widget)
     f = xscale * p->preview_width / p->image_width;
   else
     f = 1.0;
-  gtk_ruler_set_range (GTK_RULER (p->hruler), f * min_x, f * max_x, f * min_x,
-		       /* max_size */ 20);
+  snprintf (buf, sizeof (buf), "%.1f - %.1f", f * min_x, f * max_x);
+  gtk_label_set_text (GTK_LABEL (p->hruler), buf);
 
   if (p->surface_unit == SANE_UNIT_PIXEL)
     f = 1.0 / yscale;
@@ -393,8 +389,8 @@ preview_area_resize (GtkWidget * widget)
     f = yscale * p->preview_height / p->image_height;
   else
     f = 1.0;
-  gtk_ruler_set_range (GTK_RULER (p->vruler), f * min_y, f * max_y, f * min_y,
-		       /* max_size */ 20);
+  snprintf (buf, sizeof (buf), "%.1f - %.1f", f * min_y, f * max_y);
+  gtk_label_set_text (GTK_LABEL (p->vruler), buf);
 
   paint_image (p);
   update_selection (p);
@@ -557,6 +553,14 @@ increment_image_y (Preview * p)
   return 0;
 }
 
+static gboolean
+io_watch_callback (GIOChannel *source, GIOCondition condition, gpointer data)
+{
+  Preview *p = data;
+  input_available (p, -1, 0);
+  return G_SOURCE_CONTINUE;
+}
+
 static void
 input_available (gpointer data, gint source, GdkInputCondition cond)
 {
@@ -586,12 +590,12 @@ input_available (gpointer data, gint source, GdkInputCondition cond)
 		  if (p->input_tag < 0)
 		    {
 		      display_maybe (p);
-		      while (gtk_events_pending ())
-			gtk_main_iteration ();
+		      while (g_main_context_iteration (NULL, FALSE))
+			;
 		    }
 		  else
 		    {
-		      gdk_input_remove (p->input_tag);
+		      g_source_remove (p->input_tag);
 		      p->input_tag = -1;
 		    }
 		  scan_start (p);
@@ -612,8 +616,8 @@ input_available (gpointer data, gint source, GdkInputCondition cond)
 	  if (p->input_tag < 0)
 	    {
 	      display_maybe (p);
-	      while (gtk_events_pending ())
-		gtk_main_iteration ();
+	      while (g_main_context_iteration (NULL, FALSE))
+		;
 	      continue;
 	    }
 	  else
@@ -775,8 +779,8 @@ input_available (gpointer data, gint source, GdkInputCondition cond)
 		  p->image_data[p->image_offset] = buf[i];
 		  p->image_offset += 3;
 		  if (++p->image_x >= p->image_width
-		      && increment_image_y (p) < 0)
-		    return;
+			  && increment_image_y (p) < 0)
+			return;
 		}
 	      break;
 
@@ -812,8 +816,8 @@ input_available (gpointer data, gint source, GdkInputCondition cond)
       if (p->input_tag < 0)
 	{
 	  display_maybe (p);
-	  while (gtk_events_pending ())
-	    gtk_main_iteration ();
+	  while (g_main_context_iteration (NULL, FALSE))
+	    ;
 	}
     }
   display_maybe (p);
@@ -835,7 +839,7 @@ scan_done (Preview * p)
   p->scanning = FALSE;
   if (p->input_tag >= 0)
     {
-      gdk_input_remove (p->input_tag);
+      g_source_remove (p->input_tag);
       p->input_tag = -1;
     }
   sane_cancel (p->dialog->dev);
@@ -850,7 +854,20 @@ scan_done (Preview * p)
   gtk_widget_set_sensitive (p->cancel, FALSE);
   gtk_widget_set_sensitive (p->preview, TRUE);
   gsg_set_sensitivity (p->dialog, TRUE);
-  gtk_widget_set_sensitive (p->dialog->window->parent->parent->parent, TRUE);
+  if (p->dialog->window)
+    {
+      GtkWidget *parent = gtk_widget_get_parent (p->dialog->window);
+      if (parent)
+	{
+	  GtkWidget *grandparent = gtk_widget_get_parent (parent);
+	  if (grandparent)
+	    {
+	      GtkWidget *great = gtk_widget_get_parent (grandparent);
+	      if (great)
+		gtk_widget_set_sensitive (great, TRUE);
+	    }
+	}
+    }
 }
 
 static void
@@ -864,17 +881,29 @@ scan_start (Preview * p)
   gtk_widget_set_sensitive (p->cancel, TRUE);
   gtk_widget_set_sensitive (p->preview, FALSE);
   gsg_set_sensitivity (p->dialog, FALSE);
-  gtk_widget_set_sensitive (p->dialog->window->parent->parent->parent, FALSE);
+  if (p->dialog->window)
+    {
+      GtkWidget *parent = gtk_widget_get_parent (p->dialog->window);
+      if (parent)
+	{
+	  GtkWidget *grandparent = gtk_widget_get_parent (parent);
+	  if (grandparent)
+	    {
+	      GtkWidget *great = gtk_widget_get_parent (grandparent);
+	      if (great)
+		gtk_widget_set_sensitive (great, FALSE);
+	    }
+	}
+    }
 
   /* clear old preview: */
-  memset (p->preview_row, 0xff, 3 * p->preview_width);
-  for (y = 0; y < p->preview_height; ++y)
-    gtk_preview_draw_row (GTK_PREVIEW (p->window), p->preview_row,
-			  0, y, p->preview_width);
+  if (p->image_data)
+    memset (p->image_data, 0xff, 3 * p->image_width * p->image_height);
+  paint_image (p);
 
   if (p->input_tag >= 0)
     {
-      gdk_input_remove (p->input_tag);
+      g_source_remove (p->input_tag);
       p->input_tag = -1;
     }
 
@@ -951,9 +980,13 @@ scan_start (Preview * p)
 
   if (sane_set_io_mode (dev, SANE_TRUE) == SANE_STATUS_GOOD
       && sane_get_select_fd (dev, &fd) == SANE_STATUS_GOOD)
-    p->input_tag =
-      gdk_input_add (fd, GDK_INPUT_READ | GDK_INPUT_EXCEPTION,
-		     input_available, p);
+    {
+      GIOChannel *channel = g_io_channel_unix_new (fd);
+      p->input_tag = g_io_add_watch (channel,
+				     G_IO_IN | G_IO_HUP | G_IO_ERR,
+				     io_watch_callback, p);
+      g_io_channel_unref (channel);
+    }
   else
     input_available (p, -1, GDK_INPUT_READ);
 }
@@ -1044,103 +1077,71 @@ restore_preview_image (Preview * p)
   p->image_x = nread % width;
 }
 
-/* This is executed _after_ the gtkpreview's expose routine.  */
-static gint
-expose_handler (GtkWidget * window, GdkEvent * event, gpointer data)
+/* ---- Gesture callbacks for selection ---- */
+
+static void
+drag_begin (GtkGestureDrag *gesture, double start_x, double start_y, gpointer data)
 {
   Preview *p = data;
-
-  p->selection.active = FALSE;
-  update_selection (p);
-  return FALSE;
+  if (p->scanning)
+    return;
+  p->selection.coord[0] = (int) start_x;
+  p->selection.coord[1] = (int) start_y;
+  p->selection_drag = TRUE;
 }
 
-static gint
-event_handler (GtkWidget * window, GdkEvent * event, gpointer data)
+static void
+drag_update (GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer data)
+{
+  Preview *p = data;
+  double start_x, start_y;
+  if (!p->selection_drag)
+    return;
+  gtk_gesture_drag_get_start_point (gesture, &start_x, &start_y);
+  p->selection.active = TRUE;
+  p->selection.coord[2] = (int) (start_x + offset_x);
+  p->selection.coord[3] = (int) (start_y + offset_y);
+  draw_selection (p);
+}
+
+static void
+drag_end (GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer data)
 {
   Preview *p = data;
   int i, tmp;
+  double start_x, start_y;
 
-  if (event->type == GDK_EXPOSE)
+  if (!p->selection_drag)
+    return;
+  p->selection_drag = FALSE;
+
+  gtk_gesture_drag_get_start_point (gesture, &start_x, &start_y);
+  p->selection.coord[2] = (int) (start_x + offset_x);
+  p->selection.coord[3] = (int) (start_y + offset_y);
+  p->selection.active =
+    (p->selection.coord[0] != p->selection.coord[2]
+     || p->selection.coord[1] != p->selection.coord[3]);
+
+  if (p->selection.active)
     {
-      if (!p->gc)
-	{
-	  p->gc = gdk_gc_new (p->window->window);
-	  gdk_gc_set_function (p->gc, GDK_INVERT);
-	  gdk_gc_set_line_attributes (p->gc, 1, GDK_LINE_ON_OFF_DASH,
-				      GDK_CAP_BUTT, GDK_JOIN_MITER);
-	  paint_image (p);
-	}
-      else
-	{
-	  p->selection.active = FALSE;
-	  draw_selection (p);
-	}
+      for (i = 0; i < 2; i += 1)
+	if (p->selection.coord[i] > p->selection.coord[i + 2])
+	  {
+	    tmp = p->selection.coord[i];
+	    p->selection.coord[i] = p->selection.coord[i + 2];
+	    p->selection.coord[i + 2] = tmp;
+	  }
+      if (p->selection.coord[0] < 0)
+	p->selection.coord[0] = 0;
+      if (p->selection.coord[1] < 0)
+	p->selection.coord[1] = 0;
+      if (p->selection.coord[2] >= p->preview_width)
+	p->selection.coord[2] = p->preview_width - 1;
+      if (p->selection.coord[3] >= p->preview_height)
+	p->selection.coord[3] = p->preview_height - 1;
     }
-  else if (!p->scanning)
-    switch (event->type)
-      {
-      case GDK_UNMAP:
-      case GDK_MAP:
-	break;
-
-      case GDK_BUTTON_PRESS:
-	p->selection.coord[0] = event->button.x;
-	p->selection.coord[1] = event->button.y;
-	p->selection_drag = TRUE;
-	break;
-
-      case GDK_BUTTON_RELEASE:
-	if (!p->selection_drag)
-	  break;
-	p->selection_drag = FALSE;
-
-	p->selection.coord[2] = event->button.x;
-	p->selection.coord[3] = event->button.y;
-	p->selection.active =
-	  (p->selection.coord[0] != p->selection.coord[2]
-	   || p->selection.coord[1] != p->selection.coord[3]);
-
-	if (p->selection.active)
-	  {
-	    for (i = 0; i < 2; i += 1)
-	      if (p->selection.coord[i] > p->selection.coord[i + 2])
-		{
-		  tmp = p->selection.coord[i];
-		  p->selection.coord[i] = p->selection.coord[i + 2];
-		  p->selection.coord[i + 2] = tmp;
-		}
-	    if (p->selection.coord[0] < 0)
-	      p->selection.coord[0] = 0;
-	    if (p->selection.coord[1] < 0)
-	      p->selection.coord[1] = 0;
-	    if (p->selection.coord[2] >= p->preview_width)
-	      p->selection.coord[2] = p->preview_width - 1;
-	    if (p->selection.coord[3] >= p->preview_height)
-	      p->selection.coord[3] = p->preview_height - 1;
-	  }
-	draw_selection (p);
-	establish_selection (p);
-	break;
-
-      case GDK_MOTION_NOTIFY:
-	if (p->selection_drag)
-	  {
-	    p->selection.active = TRUE;
-	    p->selection.coord[2] = event->motion.x;
-	    p->selection.coord[3] = event->motion.y;
-	    draw_selection (p);
-	  }
-	break;
-
-      default:
-#if 0
-	fprintf (stderr, "event_handler: unhandled event type %d\n",
-		 event->type);
-#endif
-	break;
-      }
-  return FALSE;
+  draw_selection (p);
+  establish_selection (p);
 }
 
 static void
@@ -1166,12 +1167,10 @@ top_destroyed (GtkWidget * widget, gpointer call_data)
 Preview *
 preview_new (GSGDialog * dialog)
 {
-  static int first_time = 1;
-  GtkWidget *table, *frame;
-  GtkSignalFunc signal_func;
-  GtkWidgetClass *class;
-  GtkBox *vbox, *hbox;
+  GtkWidget *grid, *frame;
+  GtkWidget *vbox, *hbox;
   Preview *p;
+  GtkGesture *drag;
 
   p = malloc (sizeof (*p));
   if (!p)
@@ -1181,126 +1180,88 @@ preview_new (GSGDialog * dialog)
   p->dialog = dialog;
   p->input_tag = -1;
 
-  if (first_time)
-    {
-      first_time = 0;
-      gtk_preview_set_gamma (preferences.preview_gamma);
-      gtk_preview_set_install_cmap (preferences.preview_own_cmap);
-    }
-
-#ifndef XSERVER_WITH_BUGGY_VISUALS
-  gtk_widget_push_visual (gtk_preview_get_visual ());
-#endif
-  gtk_widget_push_colormap (gtk_preview_get_cmap ());
-
-  p->top = gtk_dialog_new ();
-  gtk_signal_connect (GTK_OBJECT (p->top), "destroy",
-		      GTK_SIGNAL_FUNC (top_destroyed), p);
+  p->top = gtk_window_new ();
+  g_signal_connect (G_OBJECT (p->top), "destroy",
+		    G_CALLBACK (top_destroyed), p);
   gtk_window_set_title (GTK_WINDOW (p->top), "xscanimage preview");
-  vbox = GTK_BOX (GTK_DIALOG (p->top)->vbox);
-  hbox = GTK_BOX (GTK_DIALOG (p->top)->action_area);
 
-  /* construct the preview area (table with sliders & preview window) */
-  table = gtk_table_new (2, 2, /* homogeneous */ FALSE);
-  gtk_table_set_col_spacing (GTK_TABLE (table), 0, 1);
-  gtk_table_set_row_spacing (GTK_TABLE (table), 0, 1);
-  gtk_container_border_width (GTK_CONTAINER (table), 2);
-  gtk_box_pack_start (vbox, table, /* expand */ TRUE, /* fill */ TRUE,
-		      /* padding */ 0);
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 5);
+  gtk_widget_set_margin_start (vbox, 2);
+  gtk_widget_set_margin_end (vbox, 2);
+  gtk_widget_set_margin_top (vbox, 2);
+  gtk_widget_set_margin_bottom (vbox, 2);
+  gtk_window_set_child (GTK_WINDOW (p->top), vbox);
+
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
+  gtk_box_append (GTK_BOX (vbox), hbox);
+
+  /* construct the preview area (grid with rulers & preview window) */
+  grid = gtk_grid_new ();
+  gtk_grid_set_column_spacing (GTK_GRID (grid), 1);
+  gtk_grid_set_row_spacing (GTK_GRID (grid), 1);
+  gtk_box_append (GTK_BOX (hbox), grid, TRUE, TRUE, 0);
 
   /* the empty box in the top-left corner */
-  frame = gtk_frame_new ( /* label */ 0);
-  gtk_frame_set_shadow_type (GTK_FRAME (frame), GTK_SHADOW_OUT);
-  gtk_table_attach (GTK_TABLE (table), frame, 0, 1, 0, 1,
-		    GTK_FILL, GTK_FILL, 0, 0);
+  frame = gtk_frame_new (NULL);
+  gtk_frame_set_label (GTK_FRAME (frame), NULL);
+  gtk_grid_attach (GTK_GRID (grid), frame, 0, 0, 1, 1);
 
-  /* the horizontal ruler */
-  p->hruler = gtk_hruler_new ();
-  gtk_table_attach (GTK_TABLE (table), p->hruler, 1, 2, 0, 1,
-		    GTK_FILL, 0, 0, 0);
+  /* the horizontal ruler (replaced with a label) */
+  p->hruler = gtk_label_new ("");
+  gtk_grid_attach (GTK_GRID (grid), p->hruler, 1, 0, 1, 1);
 
-  /* the vertical ruler */
-  p->vruler = gtk_vruler_new ();
-  gtk_table_attach (GTK_TABLE (table), p->vruler, 0, 1, 1, 2, 0,
-		    GTK_FILL, 0, 0);
+  /* the vertical ruler (replaced with a label) */
+  p->vruler = gtk_label_new ("");
+  gtk_label_set_angle (GTK_LABEL (p->vruler), 90);
+  gtk_grid_attach (GTK_GRID (grid), p->vruler, 0, 1, 1, 1);
 
-  /* the preview area */
+  /* the preview area (GtkDrawingArea) */
+  p->window = gtk_drawing_area_new ();
+  gtk_widget_set_size_request (p->window, 256, 256);
+  gtk_drawing_area_set_draw_func (GTK_DRAWING_AREA (p->window),
+				  preview_draw_func, p, NULL);
+  gtk_widget_set_hexpand (p->window, TRUE);
+  gtk_widget_set_vexpand (p->window, TRUE);
 
-  p->window = gtk_preview_new (GTK_PREVIEW_COLOR);
-  gtk_preview_set_expand (GTK_PREVIEW (p->window), TRUE);
-  gtk_widget_set_events (p->window,
-			 GDK_EXPOSURE_MASK |
-			 GDK_POINTER_MOTION_MASK |
-			 GDK_POINTER_MOTION_HINT_MASK |
-			 GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
-  gtk_signal_connect (GTK_OBJECT (p->window), "event",
-		      (GtkSignalFunc) event_handler, p);
-  gtk_signal_connect_after (GTK_OBJECT (p->window), "expose_event",
-			    (GtkSignalFunc) expose_handler, p);
-  gtk_signal_connect_after (GTK_OBJECT (p->window), "size_allocate",
-			    (GtkSignalFunc) preview_area_resize, 0);
-  gtk_object_set_data (GTK_OBJECT (p->window), "PreviewPointer", p);
+  /* Set up drag gesture for selection */
+  drag = gtk_gesture_drag_new ();
+  g_signal_connect (drag, "drag-begin", G_CALLBACK (drag_begin), p);
+  g_signal_connect (drag, "drag-update", G_CALLBACK (drag_update), p);
+  g_signal_connect (drag, "drag-end", G_CALLBACK (drag_end), p);
+  gtk_widget_add_controller (p->window, GTK_EVENT_CONTROLLER (drag));
 
-  /* Connect the motion-notify events of the preview area with the
-     rulers.  Nifty stuff!  */
+  /* Connect resize notification */
+  g_signal_connect (G_OBJECT (p->window), "notify::width-request",
+		    G_CALLBACK (preview_area_resize), p);
 
-#if GTK_MAJOR_VERSION == 2
-  class = GTK_WIDGET_CLASS (GTK_OBJECT_GET_CLASS (GTK_OBJECT (p->hruler)));
-#else
-  class = GTK_WIDGET_CLASS (GTK_OBJECT (p->hruler)->klass);
-#endif /* GTK_MAJOR_VERSION == 2 */
-  signal_func = (GtkSignalFunc) class->motion_notify_event;
-  gtk_signal_connect_object (GTK_OBJECT (p->window), "motion_notify_event",
-			     signal_func, GTK_OBJECT (p->hruler));
+  p->viewport = gtk_frame_new (NULL);
+  gtk_frame_set_label (GTK_FRAME (p->viewport), NULL);
+  gtk_frame_set_child (GTK_FRAME (p->viewport), p->window);
+  gtk_grid_attach (GTK_GRID (grid), p->viewport, 1, 1, 1, 1);
 
-#if GTK_MAJOR_VERSION == 2
-  class = GTK_WIDGET_CLASS (GTK_OBJECT_GET_CLASS (GTK_OBJECT (p->vruler)));
-#else
-  class = GTK_WIDGET_CLASS (GTK_OBJECT (p->vruler)->klass);
-#endif /* GTK_MAJOR_VERSION == 2 */
-  signal_func = (GtkSignalFunc) class->motion_notify_event;
-  gtk_signal_connect_object (GTK_OBJECT (p->window), "motion_notify_event",
-			     signal_func, GTK_OBJECT (p->vruler));
-
-  p->viewport = gtk_frame_new ( /* label */ 0);
-  gtk_frame_set_shadow_type (GTK_FRAME (p->viewport), GTK_SHADOW_IN);
-  gtk_container_add (GTK_CONTAINER (p->viewport), p->window);
-
-  gtk_table_attach (GTK_TABLE (table), p->viewport, 1, 2, 1, 2,
-		    GTK_FILL | GTK_EXPAND | GTK_SHRINK,
-		    GTK_FILL | GTK_EXPAND | GTK_SHRINK, 0, 0);
+  /* Use size-allocate signal for resize handling */
+  g_signal_connect (G_OBJECT (p->window), "resize",
+		    G_CALLBACK (preview_area_resize), p);
 
   preview_update (p);
 
   /* fill in action area: */
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
+  gtk_box_append (GTK_BOX (vbox), hbox);
 
   /* Preview button */
   p->preview = gtk_button_new_with_label ("Acquire Preview");
-  gtk_signal_connect (GTK_OBJECT (p->preview), "clicked",
-		      (GtkSignalFunc) start_button_clicked, p);
-  gtk_box_pack_start (GTK_BOX (hbox), p->preview, TRUE, TRUE, 0);
-  gtk_widget_show (p->preview);
+  g_signal_connect (G_OBJECT (p->preview), "clicked",
+		    G_CALLBACK (start_button_clicked), p);
+  gtk_box_append (GTK_BOX (hbox), p->preview);
 
   /* Cancel button */
   p->cancel = gtk_button_new_with_label ("Cancel Preview");
-  gtk_signal_connect (GTK_OBJECT (p->cancel), "clicked",
-		      (GtkSignalFunc) cancel_button_clicked, p);
-  gtk_box_pack_start (GTK_BOX (hbox), p->cancel, TRUE, TRUE, 0);
+  g_signal_connect (G_OBJECT (p->cancel), "clicked",
+		    G_CALLBACK (cancel_button_clicked), p);
+  gtk_box_append (GTK_BOX (hbox), p->cancel);
   gtk_widget_set_sensitive (p->cancel, FALSE);
 
-  gtk_widget_show (p->cancel);
-  gtk_widget_show (p->viewport);
-  gtk_widget_show (p->window);
-  gtk_widget_show (p->hruler);
-  gtk_widget_show (p->vruler);
-  gtk_widget_show (frame);
-  gtk_widget_show (table);
-  gtk_widget_show (p->top);
-
-  gtk_widget_pop_colormap ();
-#ifndef XSERVER_WITH_BUGGY_VISUALS
-  gtk_widget_pop_visual ();
-#endif
   return p;
 }
 
@@ -1382,13 +1343,26 @@ preview_update (Preview * p)
 
   if (surface_changed)
     {
-      max_width = 0.5 * gdk_screen_width ();
-      max_height = 0.5 * gdk_screen_height ();
+      GdkDisplay *display = gdk_display_get_default ();
+      if (display)
+	{
+	  max_width = 0.5 * 1024;
+	  max_height = 0.5 * 768;
+	}
+      else
+	{
+	  max_width = 0.5 * 1024;
+	  max_height = 0.5 * 768;
+	}
     }
   else
     {
-      max_width = p->window->allocation.width;
-      max_height = p->window->allocation.height;
+      max_width = gtk_widget_get_width (p->window);
+      max_height = gtk_widget_get_height (p->window);
+      if (max_width <= 0)
+	max_width = 512;
+      if (max_height <= 0)
+	max_height = 384;
     }
 
   if (p->surface_unit != SANE_UNIT_PIXEL)
@@ -1424,10 +1398,10 @@ preview_update (Preview * p)
   p->preview_height = height + 0.5;
   if (surface_changed)
     {
-      gtk_widget_set_usize (GTK_WIDGET (p->window),
-			    p->preview_width, p->preview_height);
-      if (GTK_WIDGET_DRAWABLE (p->window))
-	preview_area_resize (p->window);
+      gtk_widget_set_size_request (GTK_WIDGET (p->window),
+				   p->preview_width, p->preview_height);
+      if (gtk_widget_get_realized (p->window))
+	preview_area_resize (p->window, NULL, p);
 
       if (preferences.preserve_preview)
 	restore_preview_image (p);
@@ -1528,9 +1502,9 @@ preview_destroy (Preview * p)
     free (p->image_data);
   if (p->preview_row)
     free (p->preview_row);
-  if (p->gc)
-    gdk_gc_destroy (p->gc);
+  if (p->surface)
+    cairo_surface_destroy (p->surface);
   if (p->top)
-    gtk_widget_destroy (p->top);
+    gtk_window_destroy (GTK_WINDOW (p->top));
   free (p);
 }

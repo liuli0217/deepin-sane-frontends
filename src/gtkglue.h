@@ -44,7 +44,7 @@ typedef struct GSGDialogElement
     struct GSGDialog *dialog;	/* wasteful, but is there a better solution? */
     GtkWidget *automatic;	/* auto button for options that support this */
     GtkWidget *widget;
-    GtkObject *data;
+    GObject *data;
     int menu_size;		/* # of items in menu (if any) */
     GSGMenuItem *menu;
   }
@@ -56,9 +56,6 @@ typedef struct GSGDialog
     GtkWidget *main_hbox;
     GtkWidget *advanced_vbox;
     int twocolumn;
-    GtkTooltips *tooltips;
-    GdkColor tooltips_fg;
-    GdkColor tooltips_bg;
     SANE_Handle *dev;
     const char *dev_name;
     GSGWellKnownOptions well_known;
