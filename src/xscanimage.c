@@ -1069,6 +1069,7 @@ device_dialog (void)
   GtkWidget *vbox, *hbox, *button, *frame, *scrolled_window, *dialog_window,
     *label, *text;
   GtkWidget *menubar_box, *file_box, *pref_box, *popover_btn;
+  GtkWidget *popover;
   GtkWidget *action_area;
   const gchar *devname;
 
@@ -1102,15 +1103,19 @@ device_dialog (void)
   gtk_box_append (GTK_BOX (file_box), button);
 
   popover_btn = gtk_menu_button_new ();
-  gtk_button_set_label (GTK_BUTTON (popover_btn), "File");
-  gtk_menu_button_set_popover (GTK_MENU_BUTTON (popover_btn), file_box);
+  gtk_menu_button_set_label (GTK_MENU_BUTTON (popover_btn), "File");
+  popover = gtk_popover_new ();
+  gtk_popover_set_child (GTK_POPOVER (popover), file_box);
+  gtk_menu_button_set_popover (GTK_MENU_BUTTON (popover_btn), popover);
   gtk_box_append (GTK_BOX (scan_win.menubar), popover_btn);
 
   /* "Preferences" button */
   pref_box = pref_build_menu ();
   popover_btn = gtk_menu_button_new ();
-  gtk_button_set_label (GTK_BUTTON (popover_btn), "Preferences");
-  gtk_menu_button_set_popover (GTK_MENU_BUTTON (popover_btn), pref_box);
+  gtk_menu_button_set_label (GTK_MENU_BUTTON (popover_btn), "Preferences");
+  popover = gtk_popover_new ();
+  gtk_popover_set_child (GTK_POPOVER (popover), pref_box);
+  gtk_menu_button_set_popover (GTK_MENU_BUTTON (popover_btn), popover);
   gtk_box_append (GTK_BOX (scan_win.menubar), popover_btn);
 
   /* if we're running in standalone mode, provide a output filename box: */
@@ -1203,6 +1208,9 @@ device_dialog (void)
   gtk_box_append (GTK_BOX (action_area), scan_win.preview_button);
 
   pref_device_restore ();	/* restore device-settings */
+
+  gtk_window_present (GTK_WINDOW (scan_win.shell));
+
   DBG (DBG_debug, "device_dialog: finished\n");
 }
 
@@ -1444,8 +1452,6 @@ interface (int argc, char **argv)
 	  quit_xscanimage ();
 	}
     }
-  gtk_window_present (GTK_WINDOW (scan_win.shell));
-
   gtk_quit_flag = 1;
   DBG (DBG_debug, "interface: now running gtk_main ()\n");
   main_loop = g_main_loop_new (NULL, FALSE);
