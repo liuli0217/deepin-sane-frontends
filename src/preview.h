@@ -21,7 +21,17 @@
 #include <sys/types.h>
 
 #include "../include/sane/config.h"
+#include "../libgtk/gtk3ruler.h"
 #include <sane/sane.h>
+
+/*
+#ifndef SANE_STATUS_WARMING_UP
+#define SANE_STATUS_WARMING_UP 12 // lamp not ready, please retry
+#endif
+#ifndef SANE_STATUS_HW_LOCKED
+#define SANE_STATUS_HW_LOCKED  13 // scanner mechanism locked for transport
+#endif
+*/
 
 typedef struct
   {
@@ -52,13 +62,15 @@ typedef struct
     int image_width;
     int image_height;
     u_char *image_data;	/* 3 * image_width * image_height bytes */
+    u_char *preview_data;	/* 3 * preview_data_width * preview_data_height bytes */
+    int preview_data_width;	/* dimensions preview_data was allocated for */
+    int preview_data_height;
 
-    GdkGC *gc;
     int selection_drag;
     struct
       {
 	int active;
-	int coord[4];
+	double coord[4];
       }
     selection, previous_selection;
 
@@ -69,6 +81,9 @@ typedef struct
     GtkWidget *window;	/* the preview window */
     GtkWidget *cancel;	/* the cancel button */
     GtkWidget *preview;	/* the preview button */
+
+    cairo_surface_t *surface_cairo;
+    gboolean drawable;
   }
 Preview;
 

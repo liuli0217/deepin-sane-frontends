@@ -1,3 +1,15 @@
+sane-frontends (1.0.14-18.1deepin2) unstable; urgency=medium
+
+  * Merge GTK3 port from upstream sane-frontends master: automake build,
+    libgtk curve/gamma/ruler widgets, gettext translations, GIMP plugin,
+    scanner-search spinner.
+  * Build against libgtk-3-dev and libgimp2.0-dev; drop obsolete patches.
+  * Fix a crash when previewing: the preview buffer was sized for the
+    acquired image while the expose handler handed it to GdkPixbuf with
+    the (larger) widget dimensions, reading far past the allocation.
+
+ -- LIU Li <liuli@uniontech.com>  Tue, 02 Dec 2026 10:00:00 +0800
+
 sane-frontends (1.0.14-18.1deepin1) unstable; urgency=medium
 
   * Rebuild with LTO enabled (dpkg vendor feature optimize/lto).

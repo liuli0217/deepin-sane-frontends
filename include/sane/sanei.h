@@ -59,18 +59,17 @@
  * Please use the SANEI functions wherever possible.
  *
  * This documentation was created by the use of doxygen, the 
- * doc/doxygen-sanei.conf configuration file and dcoumentation in the sanei_*.h
+ * doc/doxygen-sanei.conf configuration file and documentation in the sanei_*.h
  * files.
  *
- * This documenation is far from complete. Any help is appreciated.
+ * This documentation is far from complete. Any help is appreciated.
  *
  * @section additional Additional documentation
- * - The SANE standard can be found at <a 
- *   href="http://www.sane-project.org/html/">the SANE webserver</a>.
+ * - The <a href="https://sane-project.gitlab.io/standard/">SANE Standard</a>.
  * - Information on how to write a backend: <a
  *   href="../backend-writing.txt">backend-writing.txt</a>.
  * - General SANE documentation is on <a
- *   href="http://www.sane-project.org/docs.html>the SANE documentation
+ *   href="http://www.sane-project.org/docs.html">the SANE documentation
  *   page</a>.
  * 
  * @section contact Contact 

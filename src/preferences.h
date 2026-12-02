@@ -1,6 +1,8 @@
 #ifndef preferences_h
 #define preferences_h
 
+#include <libintl.h>
+#include <locale.h>
 #include <sane/sane.h>
 
 typedef struct
@@ -22,4 +24,16 @@ extern Preferences preferences;
 extern void preferences_save (int fd);
 extern void preferences_restore (int fd);
 
+#ifdef _
+#undef _
+#endif
+
+#define _(v) g_dgettext("sane-frontends", v)
+
+
+#ifdef S_
+#undef S_
+#endif
+
+#define S_(v) g_dgettext("sane-backends", v)
 #endif /* preferences_h */

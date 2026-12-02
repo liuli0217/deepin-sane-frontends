@@ -22,11 +22,10 @@ and the network daemon saned.
 For details about installation please read the INSTALL file.
 
 For a list of other SANE frontends look at
-http://www.sane-project.org//sane-frontends.html.
+http://www.sane-project.org/sane-frontends.html.
 
-Developers may wish to look at the SANE standard (sane.tex). It can be found
-in the sane-backends distribution or in various file formats at the website:
-http://www.sane-project.org/docs.html
+Developers may wish to look at the SANE standard. It can be found at:
+https://sane-project.gitlab.io/standard/
 
 Please report bugs and missing features at our bug-tracking system:
 http://www.sane-project.org/bugs.html

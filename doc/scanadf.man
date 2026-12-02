@@ -20,6 +20,7 @@ scanadf - acquire multiple images from a scanner equipped with an ADF
 .IR num ]
 .RB [ -e | --end-count
 .IR num ]
+.RB [ -p | --pipe ]
 .RB [ -r | --raw ]
 .RI [ device-specific-options ]
 .SH DESCRIPTION
@@ -158,11 +159,14 @@ information about the parameters of the image.
 .B SCAN_FORMAT_ID
 - the numeric image format identifier
 .br
+.B SCAN_PIPE
+- non-zero if a pipe is used for data transfer (instead of files)
+.br
 .RE
 
 .PP
 If the
-.B --scipt-wait
+.B --script-wait
 option is given, scanadf will wait until all scan-scripts have been finished before
 exiting. That will be useful if scanadf is used in conjunction with tools to modify
 the scanned images.
@@ -199,6 +203,16 @@ the file to a more useful format.  NOTE: With support for the
 optional frame types and the default handling of unrecognized
 frametypes, this option becomes less and less useful.
 
+The
+.B -p
+or
+.B --pipe
+option allows passing the image date to the scan-script via a pipe
+rather than saving it to a file and executing the script thereafter.
+It might be useful for high-performance batch scans that should do
+post-processing, such as format convertion, on-the-fly.
+
+.PP
 As you might imagine, much of the power of
 .B scanadf
 comes from the fact that it can control any SANE backend.  Thus, the
@@ -210,7 +224,7 @@ invoke
 via a command-line of the form:
 .PP
 .RS
-scanadf --help --device
+scanadf \-\-help \-\-device
 .I dev
 .RE
 .PP
@@ -234,7 +248,7 @@ bnhscan by Sean Reifschneider of tummy.com, ltd.
 
 .SH BUGS
 Please send reports to 
-.IR sane\-devel@lists.alioth.debian.org .
+.IR sane\-devel@alioth-lists.debian.net .
 .PP
 This program relies on the backend to return the 
 .B SANE_STATUS_NO_DOCS
@@ -251,17 +265,21 @@ work at this time are:
 
 .RS
 .br
+.B sane-avision
+- Avision (and compatible) scanners. For batch scanning the --source "ADF",
+"ADF Rear" or "ADF Duplex" should be used.
+.br
 .B sane-bh
 - Bell+Howell Copiscan II series scanners.
 .br
 .B sane-hp
-- Hewlett Packard scanners.  A patch to the sane-hp backend 
-is necessary.  The --scantype=ADF option must be specified (earlier
-versions of the backend used the --scan-from-adf option, instead).
+- Hewlett Packard scanners.  The \-\-source=ADF option must be specified (earlier
+versions of the backend used the options \-\-scantype=ADF
+or \-\-scan-from-adf option, instead).
 .br
 .B sane-umax
 - UMAX scanners.  Support exists in build 12 and later.
-The --source="Automatic Document Feeder" option must be specified.
+The \-\-source="Automatic Document Feeder" option must be specified.
 .br
 .RE
 

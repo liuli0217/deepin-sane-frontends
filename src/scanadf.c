@@ -1,9 +1,10 @@
-/* saneadf - a SANE front end for document scanning 
+/* saneadf - a SANE front end for document scanning
    based on
-   bnhscan by tummy.com and 
+   bnhscan by tummy.com and
    scanimage by Andreas Beck and David Mosberger
 
    Copyright (C) 1999 Tom Martone
+   Copyright (C) 2005 Rene Rebe ([ -p | --pipe] script option)
 
    This program is free software; you can redistribute it and/or
    modify it under the terms of the GNU General Public License as
@@ -40,6 +41,8 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <locale.h>
+#include <libintl.h>
 
 #include "sane/sane.h"
 #include "sane/sanei.h"
@@ -49,23 +52,51 @@
 #define PATH_MAX 1024
 #endif
 
-#ifndef sane_isbasicframe
-#define SANE_FRAME_TEXT 10
-#define SANE_FRAME_JPEG 11
-#define SANE_FRAME_G31D 12
-#define SANE_FRAME_G32D 13
-#define SANE_FRAME_G42D 14
-#define sane_strframe(f) ( (f) == SANE_FRAME_GRAY ? "gray" : \
-  (f) == SANE_FRAME_RGB ? "RGB" : \
-  (f) == SANE_FRAME_RED ? "red" : \
-  (f) == SANE_FRAME_GREEN ? "green" : \
-  (f) == SANE_FRAME_BLUE ? "blue" : \
-  (f) == SANE_FRAME_TEXT ? "text" : \
-  (f) == SANE_FRAME_JPEG ? "jpeg" : \
-  (f) == SANE_FRAME_G31D ? "g31d" : \
-  (f) == SANE_FRAME_G32D ? "g32d" : \
-  (f) == SANE_FRAME_G42D ? "g42d" : \
-  "unknown" )
+#define _(x)	gettext(x)
+
+const char*
+sane_strframe (SANE_Frame f)
+{
+  switch (f)
+    {
+    case SANE_FRAME_GRAY:
+      return "gray";
+
+    case SANE_FRAME_RGB:
+      return "RBG";
+
+    case SANE_FRAME_RED:
+      return "red";
+
+    case SANE_FRAME_GREEN:
+      return "green";
+
+    case SANE_FRAME_BLUE:
+      return "blue";
+
+#if 0	// Not currently support by SANE
+
+    case SANE_FRAME_TEXT:
+      return "text";
+
+    case SANE_FRAME_JPEG:
+      return "jpeg";
+
+    case SANE_FRAME_G31D:
+      return "g31d";
+
+    case SANE_FRAME_G32D:
+      return "g32d";
+
+    case SANE_FRAME_G42D:
+      return "g42d";
+#endif
+
+    default:
+      return "unknown";
+    }
+}
+
 
 #define sane_isbasicframe(f) ( (f) == SANE_FRAME_GRAY || \
   (f) == SANE_FRAME_RGB || \
@@ -73,7 +104,6 @@
   (f) == SANE_FRAME_GREEN || \
   (f) == SANE_FRAME_BLUE )
 
-#endif
 
 #ifndef HAVE_ATEXIT
 # define atexit(func)	on_exit(func, 0)	/* works for SunOS, at least */
@@ -97,7 +127,7 @@ static struct option basic_options[] =
   {"help", no_argument, NULL, 'h'},
   {"verbose", no_argument, NULL, 'v'},
   {"version", no_argument, NULL, 'V'},
-  {"no-overwrite", no_argument, NULL, 'N'}, 
+  {"no-overwrite", no_argument, NULL, 'N'},
 
   { "output-file", required_argument, 0, 'o' },
   { "start-count", required_argument, 0, 's' },
@@ -105,10 +135,11 @@ static struct option basic_options[] =
   { "scan-script", required_argument, 0, 'S' },
   { "script-wait", no_argument, 0, 128 },
   { "raw", no_argument, 0, 'r' },
+  { "pipe", no_argument, 0, 'p' },
   {0, }
 };
 
-#define BASE_OPTSTRING	"d:hLvVNTo:s:e:S:r"
+#define BASE_OPTSTRING	"d:hLvVNTo:s:e:S:pr"
 #define STRIP_HEIGHT	256	/* # lines we increment image height */
 
 static struct option * all_options;
@@ -124,32 +155,14 @@ static int resolution_opt = -1, x_resolution_opt = -1, y_resolution_opt = -1;
 static SANE_Word window_val[2];
 static int window_val_user[2];	/* is width/height user-specified? */
 
-static const char usage[] = "Usage: %s [OPTION]...\n\
-\n\
-Start image acquisition on a scanner device and write image data to\n\
-output files.\n\
-\n\
-   [ -d | --device-name <device> ]   use a given scanner device.\n\
-   [ -h | --help ]                   display this help message and exit.\n\
-   [ -L | --list-devices ]           show available scanner devices.\n\
-   [ -v | --verbose ]                give even more status messages.\n\
-   [ -V | --version ]                print version information.\n\
-   [ -N | --no-overwrite ]           don't overwrite existing files.\n\
-\n\
-   [ -o | --output-file <name> ]     name of file to write image data\n\
-                                     (%%d replacement in output file name).\n\
-   [ -S | --scan-script <name> ]     name of script to run after every scan.\n\
-   [ --script-wait ]                 wait for scripts to finish before exit\n\
-   [ -s | --start-count <num> ]      page count of first scanned image.\n\
-   [ -e | --end-count <num> ]        last page number to scan.\n\
-   [ -r | --raw ]                    write raw image data to file.\n";
+static void scanadf_exit (int);
 
-static RETSIGTYPE
+static void
 sighandler (int signum)
 {
   if (device)
     {
-      fprintf (stderr, "%s: stopping scanner...\n", prog_name);
+      fprintf (stderr, _("%s: stopping scanner...\n"), prog_name);
       sane_cancel (device);
     }
 }
@@ -270,9 +283,9 @@ print_option (SANE_Device *device, int opt_num, char short_name)
 	  break;
 	}
     }
-  if (opt->type == SANE_TYPE_STRING || 
-      opt->type == SANE_TYPE_BOOL || 
-      opt->type == SANE_TYPE_INT || 
+  if (opt->type == SANE_TYPE_STRING ||
+      opt->type == SANE_TYPE_BOOL ||
+      opt->type == SANE_TYPE_INT ||
       opt->type == SANE_TYPE_FIXED)
     {
       /* print current option value */
@@ -312,11 +325,11 @@ print_option (SANE_Device *device, int opt_num, char short_name)
   switch (short_name)
     {
     case 'x':
-      fputs ("Width of scan-area.", stdout);
+      fputs (_("Width of scan-area."), stdout);
       break;
 
     case 'y':
-      fputs ("Height of scan-area.", stdout);
+      fputs (_("Height of scan-area."), stdout);
       break;
 
     default:
@@ -377,9 +390,9 @@ parse_scalar (const SANE_Option_Descriptor * opt, const char * str,
   if (str == end)
     {
       fprintf (stderr,
-	       "%s: option --%s: bad option value (rest of option: %s)\n",
+	       _("%s: option --%s: bad option value (rest of option: %s)\n"),
 	       prog_name, opt->name, str);
-      exit (1);
+      scanadf_exit (1);
     }
   str = end;
 
@@ -416,7 +429,7 @@ parse_scalar (const SANE_Option_Descriptor * opt, const char * str,
       else
 	{
 	  fprintf (stderr,
-		   "%s: option --%s: illegal unit (rest of option: %s)\n",
+		   _("%s: option --%s: illegal unit (rest of option: %s)\n"),
 		   prog_name, opt->name, str);
 	  return 0;
 	}
@@ -478,9 +491,9 @@ parse_vector (const SANE_Option_Descriptor * opt, const char * str,
 	index = strtol (++str, &end, 10);
 	if (str == end || *end != ']')
 	  {
-	    fprintf (stderr, "%s: option --%s: closing bracket missing "
-		     "(rest of option: %s)\n", prog_name, opt->name, str);
-	    exit (1);
+	    fprintf (stderr, _("%s: option --%s: closing bracket missing "
+		     "(rest of option: %s)\n"), prog_name, opt->name, str);
+	    scanadf_exit (1);
 	  }
 	str = end + 1;
       }
@@ -489,22 +502,22 @@ parse_vector (const SANE_Option_Descriptor * opt, const char * str,
 
     if (index < 0 || index >= vector_length)
       {
-	fprintf (stderr, "%s: option --%s: index %d out of range [0..%ld]\n",
+	fprintf (stderr, _("%s: option --%s: index %d out of range [0..%ld]\n"),
 		 prog_name, opt->name, index, (long) vector_length - 1);
-	exit (1);
+	scanadf_exit (1);
       }
 
     /* read value */
     str = parse_scalar (opt, str, &value);
     if (!str)
-      exit (1);
+      scanadf_exit (1);
 
     if (*str && *str != '-' && *str != ',')
       {
 	fprintf (stderr,
-		 "%s: option --%s: illegal separator (rest of option: %s)\n",
+		 _("%s: option --%s: illegal separator (rest of option: %s)\n"),
 		 prog_name, opt->name, str);
-	exit (1);
+	scanadf_exit (1);
       }
 
     /* store value: */
@@ -534,7 +547,7 @@ parse_vector (const SANE_Option_Descriptor * opt, const char * str,
     {
       int i;
 
-      fprintf (stderr, "%s: value for --%s is: ", prog_name, opt->name);
+      fprintf (stderr, _("%s: value for --%s is: "), prog_name, opt->name);
       for (i = 0; i < vector_length; ++i)
 	if (opt->type == SANE_TYPE_FIXED)
 	  fprintf (stderr, "%g ", SANE_UNFIX(vector[i]));
@@ -550,15 +563,33 @@ fetch_options (SANE_Device * device)
   const SANE_Option_Descriptor * opt;
   SANE_Int num_dev_options;
   int i, option_count;
+  SANE_Status status;
 
   /* and now build the full table of long options: */
 
-  sane_control_option (device, 0, SANE_ACTION_GET_VALUE, &num_dev_options, 0);
+  opt = sane_get_option_descriptor (device, 0);
+  if (opt == NULL)
+    {
+      fprintf (stderr, _("Could not get option descriptor for option 0\n"));
+      exit (1);
+    }
+
+  status = sane_control_option (device, 0, SANE_ACTION_GET_VALUE, &num_dev_options, 0);
+  if (status != SANE_STATUS_GOOD)
+    {
+      fprintf (stderr, _("Could not get value for option 0: %s\n"), sane_strstatus (status));
+      exit (1);
+    }
 
   option_count = 0;
-  for (i = 0; i < num_dev_options; ++i)
+  for (i = 1; i < num_dev_options; ++i)
     {
       opt = sane_get_option_descriptor (device, i);
+      if (opt == NULL)
+	{
+	  fprintf (stderr, _("Could not get option descriptor for option %d\n"), i);
+	  exit (1);
+	}
 
       if (!SANE_OPTION_IS_SETTABLE (opt->cap))
 	continue;
@@ -613,8 +644,8 @@ fetch_options (SANE_Device * device)
 	      all_options[option_count].name = "width";
 	      all_options[option_count].val  = 'x';
 	      window_option[0] = *opt;
-	      window_option[0].title = "Scan width";
-	      window_option[0].desc = "Width of scanning area.";
+	      window_option[0].title = _("Scan width");
+	      window_option[0].desc = _("Width of scanning area.");
 	      if (!window_val_user[0])
 		sane_control_option (device, i, SANE_ACTION_GET_VALUE,
 				     &window_val[0], 0);
@@ -625,8 +656,8 @@ fetch_options (SANE_Device * device)
 	      all_options[option_count].name = "height";
 	      all_options[option_count].val  = 'y';
 	      window_option[1] = *opt;
-	      window_option[1].title = "Scan height";
-	      window_option[1].desc = "Height of scanning area.";
+	      window_option[1].title = _("Scan height");
+	      window_option[1].desc = _("Height of scanning area.");
 	      if (!window_val_user[1])
 		sane_control_option (device, i, SANE_ACTION_GET_VALUE,
 				     &window_val[1], 0);
@@ -653,6 +684,31 @@ fetch_options (SANE_Device * device)
 }
 
 static void
+scanadf_exit (int status)
+{
+  if (device)
+    {
+      if (verbose > 1)
+      {
+	fprintf (stderr, _("Closing device\n"));
+      }
+      sane_close (device);
+      device = NULL;
+    }
+  if (verbose > 1)
+    fprintf (stderr, _("Calling sane_exit\n"));
+  sane_exit ();
+
+  if (all_options)
+    free (all_options);
+  if (option_number)
+    free (option_number);
+  if (verbose > 1)
+    fprintf (stderr, _("%s: finished\n"), prog_name);
+  exit (status);
+}
+
+static void
 set_option (SANE_Handle device, int optnum, void * valuep)
 {
   const SANE_Option_Descriptor * opt;
@@ -669,18 +725,18 @@ set_option (SANE_Handle device, int optnum, void * valuep)
 				valuep, &info);
   if (status != SANE_STATUS_GOOD)
     {
-      fprintf (stderr, "%s: setting of option --%s failed (%s)\n",
+      fprintf (stderr, _("%s: setting of option --%s failed (%s)\n"),
 	       prog_name, opt->name, sane_strstatus (status));
-      exit (1);
+      scanadf_exit (1);
     }
 
   if ((info & SANE_INFO_INEXACT) && opt->size == sizeof (SANE_Word))
     {
       if (opt->type == SANE_TYPE_INT)
-	fprintf (stderr, "%s: rounded value of %s from %d to %d\n",
+	fprintf (stderr, _("%s: rounded value of %s from %d to %d\n"),
 		 prog_name, opt->name, orig, *(SANE_Word *) valuep);
       else if (opt->type == SANE_TYPE_FIXED)
-	fprintf (stderr, "%s: rounded value of %s from %g to %g\n",
+	fprintf (stderr, _("%s: rounded value of %s from %g to %g\n"),
 		 prog_name, opt->name,
 		 SANE_UNFIX(orig), SANE_UNFIX(*(SANE_Word *) valuep));
     }
@@ -704,9 +760,9 @@ process_backend_option (SANE_Handle device, int optnum, const char * optarg)
 
   if (!SANE_OPTION_IS_ACTIVE(opt->cap))
     {
-      fprintf (stderr, "%s: attempted to set inactive option %s\n",
+      fprintf (stderr, _("%s: attempted to set inactive option %s\n"),
 	       prog_name, opt->name);
-      exit (1);
+      scanadf_exit (1);
     }
 
   if ((opt->cap & SANE_CAP_AUTOMATIC) && strncasecmp (optarg, "auto", 4) == 0)
@@ -715,9 +771,9 @@ process_backend_option (SANE_Handle device, int optnum, const char * optarg)
 				    0, 0);
       if (status != SANE_STATUS_GOOD)
 	{
-	  fprintf (stderr, "%s: failed to set option --%s to automatic (%s)\n",
+	  fprintf (stderr, _("%s: failed to set option --%s to automatic (%s)\n"),
 		   prog_name, opt->name, sane_strstatus (status));
-	  exit (1);
+	  scanadf_exit (1);
 	}
       return;
     }
@@ -735,9 +791,9 @@ process_backend_option (SANE_Handle device, int optnum, const char * optarg)
 	    value = 0;
 	  else
 	    {
-	      fprintf (stderr, "%s: option --%s: bad option value `%s'\n",
+	      fprintf (stderr, _("%s: option --%s: bad option value `%s'\n"),
 		       prog_name, opt->name, optarg);
-	      exit (1);
+	      scanadf_exit (1);
 	    }
 	}
       break;
@@ -752,8 +808,8 @@ process_backend_option (SANE_Handle device, int optnum, const char * optarg)
 	  vector = realloc (vector, vector_length * sizeof (SANE_Word));
 	  if (!vector)
 	    {
-	      fprintf (stderr, "%s: out of memory\n", prog_name);
-	      exit (1);
+	      fprintf (stderr, _("%s: out of memory\n"), prog_name);
+	      scanadf_exit (1);
 	    }
 	}
       parse_vector (opt, optarg, vector, vector_length);
@@ -769,7 +825,7 @@ process_backend_option (SANE_Handle device, int optnum, const char * optarg)
       break;
 
     default:
-      fprintf (stderr, "%s: duh, got unknown option type %d\n",
+      fprintf (stderr, _("%s: duh, got unknown option type %d\n"),
 	       prog_name, opt->type);
       return;
     }
@@ -828,7 +884,7 @@ advance (Image *image)
 	}
     }
   if (!image->data)
-      fprintf (stderr, "%s: can't allocate image buffer (%dx%d)\n",
+      fprintf (stderr, _("%s: can't allocate image buffer (%dx%d)\n"),
 	       prog_name, image->width, image->height);
   return image->data;
 }
@@ -844,39 +900,127 @@ get_resolution(SANE_Device *device)
     {
       opt = sane_get_option_descriptor (device, resolution_opt);
 
-      sane_control_option (device, resolution_opt, 
+      sane_control_option (device, resolution_opt,
 			   SANE_ACTION_GET_VALUE, &val, 0);
       switch (opt->type)
 	{
 	case SANE_TYPE_INT:
 	  res = val;
 	  break;
-	  
+
 	case SANE_TYPE_FIXED:
 	  res = (SANE_Int) SANE_UNFIX(val);
 	  break;
-	  
+
 	case SANE_TYPE_STRING:
 	case SANE_TYPE_BOOL:
 	default:
 	  if (verbose)
-	    fprintf(stderr, 
-		    "Peculiar option data type for resolution, "
-		    "using default value.\n");
+	    fprintf(stderr,
+		    _("Peculiar option data type for resolution, "
+		    "using default value.\n"));
 	  break;
 	}
     }
   else
     {
       if (verbose)
-	fprintf(stderr, "No resolution option found, using default value.\n");
+	fprintf(stderr, _("No resolution option found, using default value.\n"));
     }
 
   return res;
 }
 
+static int
+exec_script (const char *script, const char* fname, SANE_Bool use_pipe,
+             SANE_Parameters *parm, int *fd)
+{
+  static char cmd[PATH_MAX * 2];
+  static char env[7][PATH_MAX * 2];
+  int pid;
+  SANE_Int res;
+  SANE_Frame format;
+  extern char **environ;
+  int pipefd[2];
+
+  res = get_resolution(device);
+
+  format = parm->format;
+  if (format == SANE_FRAME_RED ||
+      format == SANE_FRAME_GREEN ||
+      format == SANE_FRAME_BLUE)
+  {
+     /* the resultant format is RGB */
+     format = SANE_FRAME_RGB;
+  }
+
+  snprintf (env[0], sizeof(env[0]), "SCAN_RES=%d", res);
+  if (putenv (env[0]))
+    fprintf (stderr, "putenv:failed\n");
+
+  snprintf (env[1], sizeof(env[1]), "SCAN_WIDTH=%d", parm->pixels_per_line);
+  if (putenv (env[1]))
+    fprintf (stderr, "putenv:failed\n");
+
+  snprintf (env[2], sizeof(env[2]), "SCAN_HEIGHT=%d", parm->lines);
+  if (putenv (env[2]))
+    fprintf (stderr, "putenv:failed\n");
+
+  snprintf (env[3], sizeof(env[3]), "SCAN_FORMAT_ID=%d", (int) parm->format);
+  if (putenv (env[3]))
+    fprintf (stderr, "putenv:failed\n");
+
+  snprintf (env[4], sizeof(env[4]), "SCAN_FORMAT=%s",
+            sane_strframe (parm->format));
+  if (putenv (env[4]))
+    fprintf (stderr, "putenv:failed\n");
+
+  snprintf (env[5], sizeof(env[5]), "SCAN_DEPTH=%d", parm->depth);
+  if (putenv (env[5]))
+    fprintf (stderr, "putenv:failed\n");
+
+  snprintf (env[6], sizeof(env[6]), "SCAN_PIPE=%d", use_pipe);
+  if (putenv (env[6]))
+    fprintf (stderr, "putenv:failed\n");
+
+  if (use_pipe) {
+
+    if (pipe(pipefd) != 0)
+       use_pipe = 0;
+  }
+
+  /*signal(SIGCHLD, SIG_IGN);*/
+  switch ((pid = fork()))
+  {
+    case -1:
+	/*  fork failed  */
+	fprintf(stderr, _("Error forking: %s (%d)\n"), strerror(errno), errno);
+	break;
+
+    case 0:
+	/*  in child process  */
+	if (use_pipe) {
+	 dup2(pipefd[0],0); close(pipefd[0]); close(pipefd[1]);
+	}
+	sprintf(cmd, "%s '%s'", script, fname);
+	execle(script, script, fname, NULL, environ);
+	exit(0);
+
+    default:
+	if (verbose)
+	  fprintf(stderr, _("Started script `%s' as pid=%d\n"), script, pid);
+	break;
+  }
+  if (use_pipe) {
+    close(pipefd[0]);
+    *fd = pipefd[1];
+  }
+  return pid;
+}
+
 static SANE_Status
-scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
+scan_it_raw (const char *fname, SANE_Bool raw, const char *script,
+             SANE_Bool use_pipe)
 {
   int i, len, first_frame = 1, offset = 0, must_buffer = 0;
   SANE_Byte buffer[32*1024], min = 0xff, max = 0;
@@ -884,10 +1028,18 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
   SANE_Status status;
   Image image = {0, };
   FILE *fp = NULL;
+  int pid = 0;
 
   do
     {
+#ifdef SANE_STATUS_WARMING_UP
+      do
+        {
+          status = sane_start (device);
+	} while (status == SANE_STATUS_WARMING_UP);
+#else
       status = sane_start (device);
+#endif
       if (status != SANE_STATUS_GOOD)
 	{
 	  if (status != SANE_STATUS_NO_DOCS)
@@ -906,9 +1058,17 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
 	  goto cleanup;
 	}
 
-      fp = fopen(fname, "wb");
+      if (script && use_pipe)
+      {
+	int fd = 0;
+	pid = exec_script(script, fname, use_pipe, &parm, &fd);
+	fp = fdopen (fd, "wb");
+      }
+      else
+        fp = fopen(fname, "wb");
+
       if (!fp) {
-	fprintf(stderr, "Error opening output `%s': %s (%d)\n",
+	fprintf(stderr, _("Error opening output `%s': %s (%d)\n"),
 		fname, strerror(errno), errno);
 	status = SANE_STATUS_IO_ERROR;
 	goto cleanup;
@@ -921,23 +1081,23 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
 	      if (sane_isbasicframe(parm.format))
 		{
 		  if (parm.lines >= 0)
-		    fprintf (stderr, "%s: scanning image of size %dx%d pixels"
-			     " at %d bits/pixel\n",
+		    fprintf (stderr, _("%s: scanning image of size %dx%d pixels"
+			     " at %d bits/pixel\n"),
 			     prog_name, parm.pixels_per_line, parm.lines,
 			     8 * parm.bytes_per_line / parm.pixels_per_line);
 		  else
-		    fprintf (stderr, "%s: scanning image %d pixels wide and "
-			     "variable height at %d bits/pixel\n",
+		    fprintf (stderr, _("%s: scanning image %d pixels wide and "
+			     "variable height at %d bits/pixel\n"),
 			     prog_name, parm.pixels_per_line,
 			     8 * parm.bytes_per_line / parm.pixels_per_line);
 		}
 	      else
 		{
-		    fprintf (stderr, "%s: receiving %s frame "
+		    fprintf (stderr, _("%s: receiving %s frame "
 			     "bytes/line=%d, "
 			     "pixels/line=%d, "
 			     "lines=%d, "
-			     "depth=%d\n",
+			     "depth=%d\n"),
 			     prog_name, sane_strframe(parm.format),
 			     parm.bytes_per_line,
 			     parm.pixels_per_line,
@@ -945,7 +1105,7 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
 			     parm.depth);
 		}
 	    }
-	  fprintf (stderr, "%s: acquiring %s frame\n", prog_name,
+	  fprintf (stderr, _("%s: acquiring %s frame\n"), prog_name,
 		   sane_strframe(parm.format));
 	}
 
@@ -977,13 +1137,14 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
 		    }
 		  else
 		    {
-		      write_pnm_header_to_file (fp, parm.format, 
+		      write_pnm_header_to_file (fp, parm.format,
 						parm.pixels_per_line,
 						parm.lines, parm.depth);
 		    }
 		}
 	      break;
 
+#if 0	// Not currently supported by SANE
 	    case SANE_FRAME_TEXT:
 	    case SANE_FRAME_JPEG:
 	    case SANE_FRAME_G31D:
@@ -992,28 +1153,29 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
 	      if (!parm.last_frame)
 		{
 		  status = SANE_STATUS_INVAL;
-		  fprintf (stderr, "%s: bad %s frame: must be last_frame\n",
+		  fprintf (stderr, _("%s: bad %s frame: must be last_frame\n"),
 			   prog_name, sane_strframe (parm.format));
 		  goto cleanup;
 		}
 	      /* write them out without a header; don't buffer */
 	      break;
+#endif
 
 	    default:
-	      /* Default action for unknown frametypes; write them out 
+	      /* Default action for unknown frametypes; write them out
 	       * without a header; issue a warning in verbose mode.
 	       * Since we're not writing a header, there's no need to
 	       * buffer.
 	       */
 	      if (verbose)
 		{
-		  fprintf(stderr, "scanadf: unknown frame format %d\n",
-			  (int) parm.format);
+		  fprintf(stderr, _("%s: unknown frame format %d\n"),
+			  prog_name, (int) parm.format);
 		}
 	      if (!parm.last_frame)
 		{
 		  status = SANE_STATUS_INVAL;
-		  fprintf (stderr, "%s: bad %s frame: must be last_frame\n",
+		  fprintf (stderr, _("%s: bad %s frame: must be last_frame\n"),
 			   prog_name, sane_strframe (parm.format));
 		  goto cleanup;
 		}
@@ -1036,7 +1198,7 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
 	      else
 		image.height = 0;
 	      image.Bpp = 3;
-	      if (parm.format == SANE_FRAME_GRAY || 
+	      if (parm.format == SANE_FRAME_GRAY ||
 		  !sane_isbasicframe(parm.format))
 		image.Bpp = 1;
 	      image.x = image.width - 1;
@@ -1052,7 +1214,7 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
 	  offset = parm.format - SANE_FRAME_RED;
 	  image.x = image.y = 0;
 	}
-	
+
       while (1)
 	{
 	  status = sane_read (device, buffer, sizeof (buffer), &len);
@@ -1106,8 +1268,8 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
 		  break;
 		default:
 		  /* optional frametypes are never buffered */
-		  fprintf(stderr, "%s: ERROR: trying to buffer %s"
-			  " frametype\n",
+		  fprintf(stderr, _("%s: ERROR: trying to buffer %s"
+			  " frametype\n"),
 			  prog_name,
 			  sane_strframe(parm.format));
 		  break;
@@ -1135,77 +1297,28 @@ scan_it_raw (const char *fname, SANE_Bool raw, const char *script)
       if (raw == SANE_FALSE)
 	{
 	  /* if we're writing raw, we skip the header */
-	  write_pnm_header_to_file (fp, parm.format, image.width, 
+	  write_pnm_header_to_file (fp, parm.format, image.width,
 				    image.height, parm.depth);
 	}
       fwrite (image.data, image.Bpp, image.height * image.width, fp);
     }
 
-  if (fp) 
+  if (fp)
     {
       fclose(fp);
       fp = NULL;
     }
 
-  if (script) 
-    {
-      static char cmd[PATH_MAX * 2];
-      static char env[6][PATH_MAX * 2];
-      int pid;
-      SANE_Int res;
-      SANE_Frame format;
-      extern char **environ;
+  if (script && !use_pipe)
+    pid = exec_script (script, fname, use_pipe, &parm, NULL);
 
-      res = get_resolution(device);
-
-      format = parm.format;
-      if (format == SANE_FRAME_RED ||
-	  format == SANE_FRAME_GREEN ||
-	  format == SANE_FRAME_BLUE)
-	{
-	  /* the resultant format is RGB */
-	  format = SANE_FRAME_RGB;
-	}
-      sprintf(env[0], "SCAN_RES=%d", res); 
-      if (putenv(env[0])) 
-	fprintf(stderr, "putenv:failed\n");
-      sprintf(env[1], "SCAN_WIDTH=%d", parm.pixels_per_line);
-      if (putenv(env[1])) 
-	fprintf(stderr, "putenv:failed\n");
-      sprintf(env[2], "SCAN_HEIGHT=%d", parm.lines);
-      if (putenv(env[2])) 
-	fprintf(stderr, "putenv:failed\n");
-      sprintf(env[3], "SCAN_FORMAT_ID=%d", (int) parm.format);
-      if (putenv(env[3])) 
-	fprintf(stderr, "putenv:failed\n");
-      sprintf(env[4], "SCAN_FORMAT=%s", 
-	      sane_strframe(parm.format));
-      if (putenv(env[4])) 
-	fprintf(stderr, "putenv:failed\n");
-      sprintf(env[5], "SCAN_DEPTH=%d", parm.depth);
-      if (putenv(env[5])) 
-	fprintf(stderr, "putenv:failed\n");
-      signal(SIGCHLD, SIG_IGN);
-      switch ((pid = fork())) 
-	{
-	case -1:	
-	  /*  fork failed  */
-	  fprintf(stderr, "Error forking: %s (%d)\n", strerror(errno), errno);
-	  break;
-
-	case 0:
-	  /*  in child process  */
-	  sprintf(cmd, "%s '%s'", script, fname);
-	  /*	  system(cmd); */
-	  execle(script, script, fname, NULL, environ);
-	  exit(0);
-      
-	default:
-	  if (verbose) 
-	    fprintf(stderr, "Started script `%s' as pid=%d\n", script, pid);
-	  break;
-	}
-    }
+  if (script) {
+    int exit_status = 0;
+    waitpid (pid, &exit_status, 0);
+    if (exit_status && verbose)
+      fprintf(stderr, _("%s: WARNING: child exited with %d\n"),
+              prog_name, exit_status);
+  }
 
 cleanup:
   if (image.data)
@@ -1215,8 +1328,9 @@ cleanup:
   return status;
 }
 
-static SANE_Int 
-scan_docs (int start, int end, int no_overwrite, SANE_Bool raw, const char *outfmt, const char *script)
+static SANE_Int
+scan_docs (int start, int end, int no_overwrite, SANE_Bool raw,
+           const char *outfmt, const char *script, SANE_Bool use_pipe)
 {
   SANE_Status status = SANE_STATUS_GOOD;
   SANE_Int scannedPages = 0;
@@ -1224,28 +1338,27 @@ scan_docs (int start, int end, int no_overwrite, SANE_Bool raw, const char *outf
   struct stat statbuf;
   int res;
 
-  while (end < 0 || start <= end) 
+  while (end < 0 || start <= end)
     {
-      /*!!! buffer overflow; need protection */
-      sprintf(fname, outfmt, start);
+      snprintf(fname, sizeof (fname), outfmt, start);
 
       /* does the filename already exist? */
-      if (no_overwrite) 
+      if (no_overwrite)
 	{
 	  res = stat (fname, &statbuf);
-	  if (res == 0) 
+	  if (res == 0)
 	    {
 	      status = SANE_STATUS_INVAL;
-	      fprintf (stderr, "Filename %s already exists; will not overwrite\n", fname);
+	      fprintf (stderr, _("Filename %s already exists; will not overwrite\n"), fname);
 	    }
 	}
-      
+
       /* Scan the document */
-      if (status == SANE_STATUS_GOOD) 
-	status = scan_it_raw(fname, raw, script);
+      if (status == SANE_STATUS_GOOD)
+	status = scan_it_raw(fname, raw, script, use_pipe);
 
       /* Any scan errors? */
-      if (status == SANE_STATUS_NO_DOCS) 
+      if (status == SANE_STATUS_NO_DOCS)
 	{
 	  /* out of paper in the hopper; this is our normal exit */
 	  status = SANE_STATUS_GOOD;
@@ -1259,7 +1372,7 @@ scan_docs (int start, int end, int no_overwrite, SANE_Bool raw, const char *outf
 	  scannedPages++;
 	  start++;
 	}
-      else 
+      else
 	{
 	  /* unexpected error */
 	  fprintf(stderr, "%s\n", sane_strstatus(status));
@@ -1267,7 +1380,7 @@ scan_docs (int start, int end, int no_overwrite, SANE_Bool raw, const char *outf
 	}
     }
 
-  fprintf(stderr, "Scanned %d pages\n", scannedPages);
+  fprintf(stderr, _("Scanned %d pages\n"), scannedPages);
 
   return status;
 }
@@ -1283,6 +1396,7 @@ main (int argc, char **argv)
   SANE_Status status;
   char *full_optstring;
   SANE_Bool raw = SANE_FALSE;
+  SANE_Bool use_pipe = SANE_FALSE;
   const char *scanScript = NULL;		/* script to run at end of scan */
   int scriptWait = 0;
   const char *outputFile = "image-%04d";	/* file name(format) to write output to */
@@ -1296,6 +1410,9 @@ main (int argc, char **argv)
     ++prog_name;
   else
     prog_name = argv[0];
+
+  setlocale(LC_ALL, "");
+  textdomain("sane-frontends");
 
   sane_init (0, 0);
 
@@ -1323,9 +1440,9 @@ main (int argc, char **argv)
 	    status = sane_get_devices (&device_list, SANE_FALSE);
 	    if (status != SANE_STATUS_GOOD)
 	      {
-		fprintf (stderr, "%s: sane_get_devices() failed: %s\n",
+		fprintf (stderr, _("%s: sane_get_devices() failed: %s\n"),
 			 prog_name, sane_strstatus (status));
-		exit (1);
+		scanadf_exit (1);
 	      }
 
 	    for (i = 0; device_list[i]; ++i)
@@ -1334,7 +1451,7 @@ main (int argc, char **argv)
 			 device_list[i]->name, device_list[i]->vendor,
 			 device_list[i]->model, device_list[i]->type);
 	      }
-	    exit (0);
+	    scanadf_exit (0);
 	  }
 
 	case 'o': outputFile = optarg; break;
@@ -1343,9 +1460,10 @@ main (int argc, char **argv)
 	case 's': startNum = atoi(optarg); break;
 	case 'e': endNum = atoi(optarg); break;
 	case 'r': raw = SANE_TRUE; break;
+	case 'p': use_pipe = SANE_TRUE; break;
 
 	case 'V':
-	  printf ("scanadf (%s) %s\n", PACKAGE, VERSION);
+	  printf ("%s (%s) %s\n", prog_name, PACKAGE, VERSION);
 	  exit (0);
 
 	default:
@@ -1357,7 +1475,25 @@ main (int argc, char **argv)
     scriptWait = 0;
 
   if (help)
-    printf (usage, prog_name);
+    printf (_("Usage: %s [OPTION]...\n\
+\n\
+Start image acquisition on a scanner device and write image data to\n\
+output files.\n\
+\n\
+   [ -d | --device-name <device> ]   use a given scanner device.\n\
+   [ -h | --help ]                   display this help message and exit.\n\
+   [ -L | --list-devices ]           show available scanner devices.\n\
+   [ -v | --verbose ]                give even more status messages.\n\
+   [ -V | --version ]                print version information.\n\
+   [ -N | --no-overwrite ]           don't overwrite existing files.\n\
+\n\
+   [ -o | --output-file <name> ]     name of file to write image data\n\
+				     (%%d replacement in output file name).\n\
+   [ -S | --scan-script <name> ]     name of script to run after every scan.\n\
+   [ --script-wait ]                 wait for scripts to finish before exit\n\
+   [ -s | --start-count <num> ]      page count of first scanned image.\n\
+   [ -e | --end-count <num> ]        last page number to scan.\n\
+   [ -r | --raw ]                    write raw image data to file.\n"), prog_name);
 
   if (!devname)
     {
@@ -1367,14 +1503,14 @@ main (int argc, char **argv)
       status = sane_get_devices (&device_list, SANE_FALSE);
       if (status != SANE_STATUS_GOOD)
 	{
-	  fprintf (stderr, "%s: sane_get_devices() failed: %s\n",
+	  fprintf (stderr, _("%s: sane_get_devices() failed: %s\n"),
 		   prog_name, sane_strstatus (status));
-	  exit (1);
+	  scanadf_exit (1);
 	}
       if (!device_list[0])
 	{
-	  fprintf (stderr, "%s: no SANE devices found\n", prog_name);
-	  exit (1);
+	  fprintf (stderr, _("%s: no SANE devices found\n"), prog_name);
+	  scanadf_exit (1);
 	}
       devname = device_list[0]->name;
     }
@@ -1382,12 +1518,12 @@ main (int argc, char **argv)
   status = sane_open (devname, &device);
   if (status != SANE_STATUS_GOOD)
     {
-      fprintf (stderr, "%s: open of device %s failed: %s\n",
+      fprintf (stderr, _("%s: open of device %s failed: %s\n"),
 	       prog_name, devname, sane_strstatus (status));
       if (help)
 	device = 0;
       else
-	exit (1);
+	scanadf_exit (1);
     }
 
   if (device)
@@ -1397,9 +1533,9 @@ main (int argc, char **argv)
 				    &num_dev_options, 0);
       if (status != SANE_STATUS_GOOD)
 	{
-	  fprintf (stderr, "%s: unable to determine option count\n",
+	  fprintf (stderr, _("%s: unable to determine option count\n"),
 		   prog_name);
-	  exit (1);
+	  scanadf_exit (1);
 	}
 
       all_options_len = num_dev_options + NELEMS(basic_options) + 1;
@@ -1408,9 +1544,9 @@ main (int argc, char **argv)
       option_number = malloc (option_number_len * sizeof (option_number[0]));
       if (!all_options || !option_number)
 	{
-	  fprintf (stderr, "%s: out of memory in fetch_options()\n",
+	  fprintf (stderr, _("%s: out of memory in fetch_options()\n"),
 		   prog_name);
-	  exit (1);
+	  scanadf_exit (1);
 	}
 
       fetch_options (device);
@@ -1439,8 +1575,8 @@ main (int argc, char **argv)
 
 	if (!full_optstring)
 	  {
-	    fprintf (stderr, "%s: out of memory\n", prog_name);
-	    exit (1);
+	    fprintf (stderr, _("%s: out of memory\n"), prog_name);
+	    scanadf_exit (1);
 	  }
 
 	strcpy (full_optstring, BASE_OPTSTRING);
@@ -1460,10 +1596,10 @@ main (int argc, char **argv)
 	    {
 	    case ':':
 	    case '?':
-	      exit (1);	/* error message is printed by getopt_long() */
+	      scanadf_exit (1);	/* error message is printed by getopt_long() */
 
 	    case 'd': case 'h': case 'v': case 'V': case 'T':
-	    case 'o': case 'S': case 's': case 'e': case 'r':
+	    case 'o': case 'S': case 's': case 'e': case 'p': case 'r':
 
 	      /* previously handled options */
 	      break;
@@ -1507,7 +1643,7 @@ main (int argc, char **argv)
 	  }
       if (help)
 	{
-	  printf ("\nOptions specific to device `%s':\n", devname);
+	  printf (_("\nOptions specific to device `%s':\n"), devname);
 
 	  for (i = 0; i < num_dev_options; ++i)
 	    {
@@ -1540,12 +1676,15 @@ main (int argc, char **argv)
 
   if (help)
     {
-      printf ("\
+      printf (_("\
 Type ``%s --help -d DEVICE'' to get list of all options for DEVICE.\n\
 \n\
-List of available devices:", prog_name);
+List of available devices:"), prog_name);
       if (device)
+	{
 	  sane_close(device);
+	  device = NULL;
+	}
 
       status = sane_get_devices (&device_list, SANE_FALSE);
       if (status == SANE_STATUS_GOOD)
@@ -1569,7 +1708,7 @@ List of available devices:", prog_name);
 	    }
 	}
       fputc ('\n', stdout);
-      exit (0);
+      scanadf_exit (0);
     }
 
   signal (SIGHUP,  sighandler);
@@ -1577,14 +1716,15 @@ List of available devices:", prog_name);
   signal (SIGPIPE, sighandler);
   signal (SIGTERM, sighandler);
 
-  status = scan_docs (startNum, endNum, no_overwrite, raw, outputFile, scanScript);
+  status = scan_docs (startNum, endNum, no_overwrite, raw,
+                      outputFile, scanScript, use_pipe);
 
   sane_cancel (device);
   sane_close (device);
+  device = NULL;
 
   if (scriptWait)
     while (wait(NULL) != -1);
 
   return (status == SANE_STATUS_GOOD) ? 0 : 1;
 }
-

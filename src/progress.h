@@ -18,17 +18,24 @@
 #ifndef progress_h
 #define progress_h
 
+#define ETA_LABEL "Estimated time remaining"
+
 typedef struct Progress_t
-  {
-    GtkSignalFunc callback;
-    gpointer callback_data;
-    GtkWidget *shell;
-    GtkWidget *pbar;
-  }
+{
+  GCallback callback;
+  gpointer callback_data;
+  GtkWidget *shell;
+  GtkWidget *pbar;
+  GtkWidget *etaIndicator;
+  gfloat firstVal;
+  int firstTime;
+  int lastTime;
+}
 Progress_t;
 
-extern Progress_t *progress_new (char *, char *, GtkSignalFunc, void *);
-extern void progress_free (Progress_t *);
-extern void progress_update (Progress_t *, gfloat);
+extern Progress_t * progress_new (char *title, char *text, GtkWindow *parent,
+	      GCallback callback, gpointer callback_data);
+extern void progress_free (Progress_t *p);
+extern void progress_update (Progress_t *p, gfloat newval);
 
 #endif /* progress_h */

@@ -1,0 +1,8 @@
+# List of source files which contain translatable strings.
+src/gtkglue.c
+src/xscanimage.c
+src/preferences.h
+src/xcam.c
+src/scanadf.c
+
+

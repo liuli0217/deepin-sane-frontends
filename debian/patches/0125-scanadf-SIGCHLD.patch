@@ -6,15 +6,13 @@ Forwarded: not-needed
 Last-Update: 2014-12-03
 ---
 This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
-Index: trunk/src/scanadf.c
-===================================================================
---- trunk.orig/src/scanadf.c
-+++ trunk/src/scanadf.c
-@@ -1213,6 +1213,7 @@ scan_it_raw (const char *fname, SANE_Boo
- 
- 	case 0:
- 	  /*  in child process  */
-+	  signal(SIGCHLD, SIG_DFL);
- 	  sprintf(cmd, "%s '%s'", script, fname);
- 	  /*	  system(cmd); */
- 	  execle(script, script, fname, NULL, environ);
+--- a/src/scanadf.c
++++ b/src/scanadf.c
+@@ -999,6 +999,7 @@
+
+     case 0:
+ 	/*  in child process  */
++	signal(SIGCHLD, SIG_DFL);
+ 	if (use_pipe) {
+ 	 dup2(pipefd[0],0); close(pipefd[0]); close(pipefd[1]);
+ 	}

@@ -1,5 +1,5 @@
-#ifndef gtkglue_h
-#define gtkglue_h
+#ifndef __GTKGLUE_H__ 
+#define __GTKGLUE_H__
 
 #include <sys/types.h>
 
@@ -44,7 +44,7 @@ typedef struct GSGDialogElement
     struct GSGDialog *dialog;	/* wasteful, but is there a better solution? */
     GtkWidget *automatic;	/* auto button for options that support this */
     GtkWidget *widget;
-    GtkObject *data;
+    GtkAdjustment *data;
     int menu_size;		/* # of items in menu (if any) */
     GSGMenuItem *menu;
   }
@@ -56,7 +56,7 @@ typedef struct GSGDialog
     GtkWidget *main_hbox;
     GtkWidget *advanced_vbox;
     int twocolumn;
-    GtkTooltips *tooltips;
+    GtkTooltip *tooltips;
     GdkColor tooltips_fg;
     GdkColor tooltips_bg;
     SANE_Handle *dev;
@@ -95,9 +95,9 @@ extern int gsg_make_path (size_t max_len, char *filename_ret,
 			  const char *prefix, const char *dev_name,
 			  const char *postfix);
 
-extern void gsg_message (gchar *title, gchar * message);
-extern void gsg_error (gchar * error_message);
-extern void gsg_warning (gchar * warning_message);
+extern void gsg_message (const gchar *title, const gchar * message);
+extern void gsg_error (const gchar * error_message);
+extern void gsg_warning (const gchar * warning_message);
 extern int gsg_get_filename (const char *label, const char *default_name,
 			     size_t max_len, char *filename);
 
@@ -111,11 +111,18 @@ extern void gsg_sync (GSGDialog *dialog);
 extern void gsg_refresh_dialog (GSGDialog *dialog);
 extern void gsg_update_scan_window (GSGDialog *dialog);
 extern void gsg_set_advanced (GSGDialog *dialog, int advanced);
-extern void gsg_set_tooltips (GSGDialog *dialog, int enable);
+extern void gsg_set_tooltips (int enable);
 extern void gsg_set_twocolumn (GSGDialog *dialog, int enable);
 extern void gsg_set_sensitivity (GSGDialog *dialog, int sensitive);
 extern void gsg_destroy_dialog (GSGDialog * dialog);
 
+void gsg_widget_placement(GtkWidget *w,
+                          GtkAlign halign,
+                          GtkAlign valign,
+                          int top,
+                          int start,
+                          int end,
+                          int bottom);
 #define gsg_dialog_get_device(dialog)	((dialog)->dev)
 
 #endif /* gtkglue_h */

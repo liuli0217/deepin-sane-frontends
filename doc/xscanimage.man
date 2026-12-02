@@ -15,7 +15,7 @@ xscanimage \- scan an image
 .B xscanimage
 provides a graphical user-interface to control an image
 acquisition device such as a flatbed scanner or a camera.  It allows
-previewing and scanning invidual images and can be invoked either
+previewing and scanning individual images and can be invoked either
 directly from the command-line or through The GIMP image manipulation
 program.  In the former case,
 .B xscanimage
@@ -45,11 +45,11 @@ simply copy it to one of the
 plug-ins directories.  If you want to conserve disk-space, you can
 create a symlink instead.  For example, for gimp-1.0.x the command
 .PP
-ln -s @BINDIR@/xscanimage ~/.gimp/plug-ins/
+ln \-s @BINDIR@/xscanimage ~/.gimp/plug-ins/
 .PP
 and for gimp-1.2.x the command
 .PP
-ln -s @BINDIR@/xscanimage ~/.gimp-1.2/plug-ins/
+ln \-s @BINDIR@/xscanimage ~/.gimp-1.2/plug-ins/
 .PP
 adds a symlink for the
 .B xscanimage
