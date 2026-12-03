@@ -36,8 +36,8 @@
 #include <sys/stat.h>
 
 #include "gtkglue.h"
-#include "../libgtk/gtk3curve.h"
-#include "../libgtk/gtk3gamma.h"
+#include "../libgtk/sane-curve.h"
+#include "../libgtk/sane-gamma-curve.h"
 #include "preferences.h"
 #include <sane/sane.h>
 #include <sane/saneopts.h>
@@ -84,6 +84,82 @@ unit_string (SANE_Unit unit)
       return "us";
     }
   return 0;
+}
+
+static void
+gsg_box_append (GtkWidget *box, GtkWidget *child, gboolean expand,
+                gboolean fill, guint padding)
+{
+  GtkOrientation orientation = gtk_orientable_get_orientation (GTK_ORIENTABLE (box));
+
+  gtk_box_append (GTK_BOX (box), child);
+
+  if (padding > 0)
+    {
+      gtk_widget_set_margin_start (child, padding);
+      gtk_widget_set_margin_end (child, padding);
+    }
+
+  if (expand)
+    {
+      if (orientation == GTK_ORIENTATION_HORIZONTAL)
+        gtk_widget_set_hexpand (child, TRUE);
+      else
+        gtk_widget_set_vexpand (child, TRUE);
+    }
+
+  if (!fill)
+    {
+      if (orientation == GTK_ORIENTATION_HORIZONTAL)
+        gtk_widget_set_halign (child, GTK_ALIGN_CENTER);
+      else
+        gtk_widget_set_valign (child, GTK_ALIGN_CENTER);
+    }
+}
+
+/* Emulate gtk_box_pack_end() for a GtkBox.
+
+   GTK3 inserted each pack_end() child at the front of the trailing group,
+   i.e. directly behind the last pack_start() child, so the sequence
+   "pack_start S; pack_end A; pack_end B" displayed as "S B A".  Appending
+   and then moving the child right behind the leading group reproduces that
+   order exactly.  Children added with gsg_box_pack_start() are marked, so
+   the anchor can be found without keeping a pointer around.  */
+static GtkWidget *
+gsg_box_find_anchor (GtkWidget *box)
+{
+  GtkWidget *child = gtk_widget_get_first_child (box);
+  GtkWidget *anchor = NULL;
+
+  while (child != NULL)
+    {
+      if (g_object_get_data (G_OBJECT (child), "gsg-pack-start"))
+        anchor = child;
+      child = gtk_widget_get_next_sibling (child);
+    }
+
+  return anchor;
+}
+
+static void
+gsg_box_pack_start (GtkWidget *box, GtkWidget *child, gboolean expand,
+                    gboolean fill, guint padding)
+{
+  gsg_box_append (box, child, expand, fill, padding);
+  g_object_set_data (G_OBJECT (child), "gsg-pack-start", GINT_TO_POINTER (1));
+}
+
+static void
+gsg_box_pack_end (GtkWidget *box, GtkWidget *child, gboolean expand,
+                  gboolean fill, guint padding)
+{
+  GtkWidget *anchor;
+
+  gsg_box_append (box, child, expand, fill, padding);
+
+  anchor = gsg_box_find_anchor (box);
+  if (anchor != child)
+    gtk_box_reorder_child_after (GTK_BOX (box), child, anchor);
 }
 
 void
@@ -242,17 +318,48 @@ set_option (GSGDialog * dialog, int opt_num, void *val, SANE_Action action)
 }
 
 void
-gsg_close_dialog_callback (GtkWidget * widget, gpointer data)
+gsg_pump_events (void)
 {
-  gtk_widget_destroy (data);
+  while (g_main_context_pending (NULL))
+    g_main_context_iteration (NULL, FALSE);
+}
+
+/* Return the last toplevel window of the default display, or NULL if
+   there is none.  The caller owns a reference to the returned window.  */
+static GtkWindow *
+gsg_current_toplevel (void)
+{
+  GListModel *toplevels = gtk_window_get_toplevels ();
+  guint n_items = g_list_model_get_n_items (toplevels);
+  GtkWindow *window;
+
+  if (n_items == 0)
+    return NULL;
+
+  window = g_list_model_get_item (toplevels, n_items - 1);
+  return window;
+}
+
+static void
+gsg_message_done (GObject *source, GAsyncResult *result, gpointer data)
+{
+  GtkAlertDialog *alert = GTK_ALERT_DIALOG (source);
+  GError *error = NULL;
+
+  gtk_alert_dialog_choose_finish (alert, result, &error);
+  if (error)
+    g_error_free (error);
+
+  g_object_unref (alert);
+
   gsg_message_dialog_active = 0;
 }
 
 void
 gsg_message (const gchar * title, const gchar * message)
 {
-  GtkWidget *main_vbox, *label;
-  GtkWidget *button, *message_dialog;
+  GtkAlertDialog *alert;
+  GtkWindow *parent;
 
   if (gsg_message_dialog_active)
     {
@@ -260,32 +367,15 @@ gsg_message (const gchar * title, const gchar * message)
       return;
     }
   gsg_message_dialog_active = 1;
-  message_dialog = gtk_window_new (GTK_WINDOW_TOPLEVEL);
-  gtk_window_set_position (GTK_WINDOW (message_dialog), GTK_WIN_POS_MOUSE);
-  gtk_window_set_title (GTK_WINDOW (message_dialog), title);
 
-  /* create the main vbox */
-  main_vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 5);
-  gtk_box_set_homogeneous (GTK_BOX (main_vbox), TRUE);
-  gtk_container_set_border_width (GTK_CONTAINER (main_vbox), 5);
-  gtk_widget_show (main_vbox);
+  alert = gtk_alert_dialog_new ("%s", title);
+  gtk_alert_dialog_set_detail (alert, message);
+  gtk_alert_dialog_set_modal (alert, TRUE);
 
-  gtk_container_add (GTK_CONTAINER (message_dialog), main_vbox);
-
-  /* the message */
-  label = gtk_label_new (message);
-  gtk_container_add (GTK_CONTAINER (main_vbox), label);
-  gtk_widget_show (label);
-
-  /* the confirmation button */
-  button = gtk_button_new_with_label (_("OK"));
-  g_signal_connect (G_OBJECT (button), "clicked",
-		      G_CALLBACK (gsg_close_dialog_callback),
-		      message_dialog);
-  gtk_container_add (GTK_CONTAINER (main_vbox), button);
-
-  gtk_widget_show (button);
-  gtk_widget_show (message_dialog);
+  parent = gsg_current_toplevel ();
+  gtk_alert_dialog_choose (alert, parent, NULL, gsg_message_done, NULL);
+  if (parent)
+    g_object_unref (parent);
 }
 
 void
@@ -300,46 +390,100 @@ gsg_warning (const gchar * warning)
   gsg_message ("Warning", warning);
 }
 
-int
-gsg_get_filename (const char *label, const char *default_name,
-		  size_t max_len, char *filename)
+typedef struct
 {
-  int cancel = 0;
-  GtkWidget *filesel;
+  GSGFilenameFunc callback;
+  void *arg;
+}
+GSGFilenameRequest;
 
-  filesel = gtk_file_chooser_dialog_new ((char*) label, NULL, GTK_FILE_CHOOSER_ACTION_SAVE,
-                                    _("Ok"), GTK_RESPONSE_ACCEPT,
-                                    _("Cancel"), GTK_RESPONSE_CANCEL,
-                                    NULL);
+static void
+gsg_get_filename_done (GObject *source, GAsyncResult *result, gpointer data)
+{
+  GtkFileDialog *dialog = GTK_FILE_DIALOG (source);
+  GSGFilenameRequest *request = data;
+  GError *error = NULL;
+  GFile *file;
+  char *filename = NULL;
+  char *path = NULL;
 
-  gtk_window_set_modal (GTK_WINDOW (filesel), TRUE);
-
-  if (default_name)
-      gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filesel),
-                                     (char *) default_name);
-
-  if (gtk_dialog_run (GTK_DIALOG (filesel)) == GTK_RESPONSE_ACCEPT)
+  file = gtk_file_dialog_save_finish (dialog, result, &error);
+  if (file == NULL)
     {
-      size_t len, cwd_len;
-      char *cwd;
-
-      strncpy (filename,
-	       gtk_file_chooser_get_filename (GTK_FILE_CHOOSER (filesel)),
-	       max_len - 1);
-      filename[max_len - 1] = '\0';
-
-      len = strlen (filename);
-      cwd = alloca (len + 2);
-      if (getcwd (cwd, len + 1) == NULL)
-         return -1;
-      cwd_len = strlen (cwd);
-      cwd[cwd_len++] = '/';
-      cwd[cwd_len] = '\0';
-      if (strncmp (filename, cwd, cwd_len) == 0)
-	memcpy (filename, filename + cwd_len, len - cwd_len + 1);
+      if (error)
+        g_error_free (error);
+      (*request->callback) (NULL, request->arg);
+      goto out;
     }
-  gtk_widget_destroy (filesel);
-  return cancel ? -1 : 0;
+
+  path = g_file_get_path (file);
+  if (path == NULL)
+    {
+      /* Non-local file: not supported.  */
+      (*request->callback) (NULL, request->arg);
+      goto out;
+    }
+
+  /* Strip the current working directory prefix, matching the behaviour
+     of the former synchronous implementation.  */
+  {
+    const char *cwd = g_get_current_dir ();
+    size_t cwd_len = strlen (cwd);
+
+    if (strncmp (path, cwd, cwd_len) == 0 && path[cwd_len] == '/')
+      filename = g_strdup (path + cwd_len + 1);
+    else
+      filename = g_strdup (path);
+
+    g_free ((gpointer) cwd);
+  }
+
+  (*request->callback) (filename, request->arg);
+
+out:
+  g_free (filename);
+  g_free (path);
+  g_clear_object (&file);
+  g_object_unref (dialog);
+  g_free (request);
+}
+
+void
+gsg_get_filename (GtkWindow *parent, const char *title,
+		  const char *initial_name,
+		  GSGFilenameFunc callback, void *arg)
+{
+  GtkFileDialog *dialog;
+  GSGFilenameRequest *request;
+
+  dialog = gtk_file_dialog_new ();
+  if (title)
+    gtk_file_dialog_set_title (dialog, title);
+  gtk_file_dialog_set_modal (dialog, TRUE);
+
+  if (initial_name && initial_name[0])
+    {
+      char *dir = g_path_get_dirname (initial_name);
+      char *base = g_path_get_basename (initial_name);
+
+      if (strcmp (dir, ".") != 0)
+        {
+          GFile *folder = g_file_new_for_path (dir);
+
+          gtk_file_dialog_set_initial_folder (dialog, folder);
+          g_object_unref (folder);
+        }
+      gtk_file_dialog_set_initial_name (dialog, base);
+
+      g_free (dir);
+      g_free (base);
+    }
+
+  request = g_new0 (GSGFilenameRequest, 1);
+  request->callback = callback;
+  request->arg = arg;
+
+  gtk_file_dialog_save (dialog, parent, NULL, gsg_get_filename_done, request);
 }
 
 static gint
@@ -374,7 +518,7 @@ autobutton_update (GtkWidget * widget, GSGDialogElement * elem)
 	}
       set_option (dialog, opt_num, &val, SANE_ACTION_SET_VALUE);
     }
-  g_signal_emit_by_name (G_OBJECT (elem->data), "value_changed");
+  g_signal_emit_by_name (G_OBJECT (elem->data), "value-changed");
   return FALSE;
 }
 
@@ -386,16 +530,15 @@ autobutton_new (GtkWidget * parent, GSGDialogElement * elem,
 
   button = gtk_check_button_new ();
   g_object_set_data(G_OBJECT(button), "scale", label);
-  gtk_container_set_border_width (GTK_CONTAINER (button), 0);
+  
   gtk_widget_set_size_request (button, 20, 20);
   g_signal_connect (G_OBJECT (button), "toggled",
 		      G_CALLBACK (autobutton_update), elem);
   set_tooltip (button, _("Turns on automatic mode."));
 
-  gtk_box_pack_end (GTK_BOX (parent), label, FALSE, FALSE, 0);
-  gtk_box_pack_end (GTK_BOX (parent), button, FALSE, FALSE, 2);
+  gsg_box_pack_end (parent, label, FALSE, FALSE, 0);
+  gsg_box_pack_end (parent, button, FALSE, FALSE, 2);
 
-  gtk_widget_show (button);
 }
 
 static gint
@@ -413,19 +556,18 @@ button_update (GtkWidget * widget, GSGDialogElement * elem)
 
 static void
 button_new (GtkWidget * parent, const char *name, SANE_Word val,
-	    GSGDialogElement * elem, GtkTooltip * tooltips, const char *desc,
+	    GSGDialogElement * elem, const char *desc,
 	    gint is_settable)
 {
   GtkWidget *button;
 
   button = gtk_check_button_new_with_label ((char *) name);
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button), val);
+  gtk_check_button_set_active (GTK_CHECK_BUTTON (button), val);
   g_signal_connect (G_OBJECT (button), "toggled",
 		      G_CALLBACK (button_update), elem);
-  gtk_box_pack_start (GTK_BOX (parent), button, FALSE, TRUE, 0);
+  gsg_box_pack_start (parent, button, FALSE, TRUE, 0);
   if (!is_settable)
     gtk_widget_set_sensitive (GTK_WIDGET (button), FALSE);
-  gtk_widget_show (button);
   set_tooltip (button, desc);
 
   elem->widget = button;
@@ -503,7 +645,7 @@ value_changed:
   /* Let widget know that value changed _again_.  This must converge
      quickly---otherwise things would get very slow very quickly (as
      in "infinite recursion"): */
-  g_signal_emit_by_name (G_OBJECT (adj_data), "value_changed", 0);
+  g_signal_emit_by_name (G_OBJECT (adj_data), "value-changed", 0);
   return;
 }
 
@@ -517,11 +659,11 @@ scale_new (GtkWidget * parent, const char *name, gfloat val,
 
   hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
   gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-  gtk_container_set_border_width (GTK_CONTAINER (hbox), 0);
-  gtk_box_pack_start (GTK_BOX (parent), hbox, FALSE, FALSE, 0);
+  
+  gsg_box_pack_start (parent, hbox, FALSE, FALSE, 0);
 
   label = gtk_label_new ((char *) name);
-  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 2);
+  gsg_box_pack_start (hbox, label, FALSE, FALSE, 2);
 
   elem->data = gtk_adjustment_new (val, min, max, quant, 1.0, 0.0);
   scale = gtk_scale_new (GTK_ORIENTATION_HORIZONTAL, GTK_ADJUSTMENT(elem->data));
@@ -536,24 +678,22 @@ scale_new (GtkWidget * parent, const char *name, gfloat val,
   if (automatic)
     autobutton_new (hbox, elem, scale);
   else
-    gtk_box_pack_end (GTK_BOX (hbox), scale, FALSE, FALSE, 0);
+    gsg_box_pack_end (hbox, scale, FALSE, FALSE, 0);
 
   gtk_scale_set_value_pos (GTK_SCALE (scale), GTK_POS_TOP);
+  gtk_scale_set_draw_value (GTK_SCALE (scale), TRUE);
   if (quant - (int) quant == 0.0)
     gtk_scale_set_digits (GTK_SCALE (scale), 0);
   else
     /* one place behind decimal point */
     gtk_scale_set_digits (GTK_SCALE (scale), 1);
 
-  g_signal_connect (G_OBJECT (elem->data), "value_changed",
+  g_signal_connect (G_OBJECT (elem->data), "value-changed",
 		    G_CALLBACK (scale_update), elem);
 
-  gtk_widget_show (label);
-  gtk_widget_show (scale);
   if (!is_settable)
      gtk_widget_set_sensitive (GTK_WIDGET (hbox), FALSE);
 
-  gtk_widget_show (hbox);
 
   elem->widget = scale;
 }
@@ -590,7 +730,12 @@ option_menu_callback (GtkWidget * widget, gpointer data)
   SANE_Word val;
   void *valp = &val;
 
-  gchar *label = gtk_combo_box_text_get_active_text (GTK_COMBO_BOX_TEXT (widget));
+  GtkStringObject *item =
+    gtk_drop_down_get_selected_item (GTK_DROP_DOWN (widget));
+  const gchar *label = item ? gtk_string_object_get_string (item) : NULL;
+
+  if (label == NULL)
+    return;
 
   opt_num = elem - dialog->element;
   opt = sane_get_option_descriptor (dialog->dev, opt_num);
@@ -606,7 +751,7 @@ option_menu_callback (GtkWidget * widget, gpointer data)
       break;
 
     case SANE_TYPE_STRING:
-      valp = label;
+      valp = (void *) label;
       break;
 
     default:
@@ -628,35 +773,39 @@ option_menu_new (GtkWidget * parent, const char *name, char *str_list[],
 
   hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
   gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-  gtk_box_pack_start (GTK_BOX (parent), hbox, FALSE, FALSE, 0);
+  gsg_box_pack_start (parent, hbox, FALSE, FALSE, 0);
 
   label = gtk_label_new ((char *) name);
-  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 2);
+  gsg_box_pack_start (hbox, label, FALSE, FALSE, 2);
 
   for (num_items = 0; str_list[num_items]; ++num_items);
   menu_items = malloc (num_items * sizeof (menu_items[0]));
 
-  option_menu = gtk_combo_box_text_new ();
-  for (i = 0; i < num_items; ++i)
-   {
-	    gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (option_menu), str_list[i]);
+  {
+    GtkStringList *list = gtk_string_list_new (NULL);
 
-            menu_items[i].label = str_list[i];
-            menu_items[i].elem = elem;
-            menu_items[i].index = i;
-	    if (val && !strcmp(str_list[i], val))
-	         selected = i;
-   }
-  gtk_box_pack_end (GTK_BOX (hbox), option_menu, FALSE, FALSE, 2);
-  gtk_combo_box_set_active (GTK_COMBO_BOX (option_menu), selected);
+    for (i = 0; i < num_items; ++i)
+      {
+        gtk_string_list_append (list, str_list[i]);
+
+        menu_items[i].label = str_list[i];
+        menu_items[i].elem = elem;
+        menu_items[i].index = i;
+        if (val && !strcmp(str_list[i], val))
+          selected = i;
+      }
+
+    /* gtk_drop_down_new() takes ownership of the model.  */
+    option_menu = gtk_drop_down_new (G_LIST_MODEL (list), NULL);
+  }
+  gsg_box_pack_end (hbox, option_menu, FALSE, FALSE, 2);
+  gtk_drop_down_set_selected (GTK_DROP_DOWN (option_menu), selected);
   set_tooltip (option_menu, desc);
-  gtk_widget_show (label);
-  gtk_widget_show (option_menu);
   if (!is_settable)
         gtk_widget_set_sensitive (GTK_WIDGET (hbox), FALSE);
-  gtk_widget_show (hbox);
 
-  g_signal_connect(option_menu, "changed", G_CALLBACK(option_menu_callback), elem);
+  g_signal_connect(option_menu, "notify::selected",
+                   G_CALLBACK(option_menu_callback), elem);
 
   elem->widget = option_menu;
   elem->menu_size = num_items;
@@ -679,7 +828,7 @@ text_entry_callback (GtkWidget * w, gpointer data)
   buf = alloca (opt->size);
   buf[0] = '\0';
 
-  text = gtk_entry_get_text (GTK_ENTRY (elem->widget));
+  text = gtk_editable_get_text (GTK_EDITABLE (elem->widget));
   if (text)
     strncpy (buf, text, opt->size);
   buf[opt->size - 1] = '\0';
@@ -688,7 +837,7 @@ text_entry_callback (GtkWidget * w, gpointer data)
 
   if (strcmp (buf, text) != 0)
     /* the backend modified the option value; update widget: */
-    gtk_entry_set_text (GTK_ENTRY (elem->widget), buf);
+    gtk_editable_set_text (GTK_EDITABLE (elem->widget), buf);
 }
 
 static void
@@ -700,23 +849,20 @@ text_entry_new (GtkWidget * parent, const char *name, const char *val,
 
   hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
   gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-  gtk_box_pack_start (GTK_BOX (parent), hbox, FALSE, FALSE, 0);
+  gsg_box_pack_start (parent, hbox, FALSE, FALSE, 0);
 
   label = gtk_label_new ((char *) name);
-  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 2);
+  gsg_box_pack_start (hbox, label, FALSE, FALSE, 2);
 
   text = gtk_entry_new ();
-  gtk_entry_set_text (GTK_ENTRY (text), (char *) val);
-  gtk_box_pack_start (GTK_BOX (hbox), text, FALSE, TRUE, 0);
+  gtk_editable_set_text (GTK_EDITABLE (text), (char *) val);
+  gsg_box_pack_start (hbox, text, FALSE, TRUE, 0);
   g_signal_connect (G_OBJECT (text), "changed",
 		                        G_CALLBACK (text_entry_callback), elem);
   set_tooltip (text, desc);
 
-  gtk_widget_show (hbox);
   if (!is_settable)
     gtk_widget_set_sensitive (GTK_WIDGET (hbox), FALSE);
-  gtk_widget_show (label);
-  gtk_widget_show (text);
 
   elem->widget = text;
 }
@@ -727,15 +873,17 @@ group_new (GtkWidget * parent, const char *title)
   GtkWidget *frame, *vbox;
 
   frame = gtk_frame_new ((char *) title);
-  gtk_container_set_border_width (GTK_CONTAINER (frame), 4);
+  gtk_widget_set_margin_top (frame, 4);
+  gtk_widget_set_margin_bottom (frame, 4);
+  gtk_widget_set_margin_start (frame, 4);
+  gtk_widget_set_margin_end (frame, 4);
 
-  gtk_box_pack_start (GTK_BOX (parent), frame, FALSE, FALSE, 0);
+  gsg_box_pack_start (parent, frame, FALSE, FALSE, 0);
 
   vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
   gtk_box_set_homogeneous (GTK_BOX (vbox), FALSE);
   
-  gtk_container_add (GTK_CONTAINER (frame), vbox);
-  gtk_widget_show (vbox);
+  gtk_frame_set_child (GTK_FRAME (frame), vbox);
   return vbox;
 }
 
@@ -750,16 +898,15 @@ curve_new (GSGDialog * dialog, int optnum)
   SANE_Handle dev;
   int i, optlen;
 
-  gamma = gtk3_gamma_curve_new ();
-  curve = GTK3_GAMMA_CURVE (gamma)->curve;
-  gtk3_curve_set_color_background_rgba (curve, 0.8, 0.8, 0.8, 0.5);
-  gtk3_curve_set_color_grid_rgba (curve, 0.0, 0.0, 0.0, 0.5);
-  gtk3_curve_set_color_curve_rgba (curve, 1.0, 1.0, 1.0, 1.0);
-  gtk3_curve_set_color_cpoint_rgba (curve, 0.8, 0.3, 0.3, 1.0);
+  gamma = gtk_sane_gamma_curve_new ();
+  curve = GTK_SANE_GAMMA_CURVE (gamma)->curve;
+  gtk_sane_curve_set_color_background_rgba (curve, 0.8, 0.8, 0.8, 0.5);
+  gtk_sane_curve_set_color_grid_rgba (curve, 0.0, 0.0, 0.0, 0.5);
+  gtk_sane_curve_set_color_curve_rgba (curve, 1.0, 1.0, 1.0, 1.0);
+  gtk_sane_curve_set_color_cpoint_rgba (curve, 0.8, 0.3, 0.3, 1.0);
 
-  gtk3_curve_set_use_theme_background(curve, FALSE);
-  gtk3_curve_set_grid_size (curve, GTK3_CURVE_GRID_SMALL);
-  // gtk3_curve_set_range (da, 0, WINDOW_WIDTH, 0, WINDOW_HEIGHT);
+  gtk_sane_curve_set_grid_size (curve, GTK_SANE_CURVE_GRID_SMALL);
+  // gtk_sane_curve_set_range (da, 0, WINDOW_WIDTH, 0, WINDOW_HEIGHT);
   dev = dialog->dev;
 
   opt = sane_get_option_descriptor (dev, optnum);
@@ -812,8 +959,8 @@ curve_new (GSGDialog * dialog, int optnum)
     }
   // gtk_widget_set_size_request (curve, optlen-1, fmax);
   gtk_widget_set_size_request (curve, 200, 200);
-  gtk3_curve_set_range (GTK_WIDGET (curve), 0, optlen - 1, fmin, fmax);
-  // gtk3_curve_set_range (da, 0, WINDOW_WIDTH, 0, WINDOW_HEIGHT);
+  gtk_sane_curve_set_range (GTK_WIDGET (curve), 0, optlen - 1, fmin, fmax);
+  // gtk_sane_curve_set_range (da, 0, WINDOW_WIDTH, 0, WINDOW_HEIGHT);
 
   status = sane_control_option (dev, optnum, SANE_ACTION_GET_VALUE,
 				optval, 0);
@@ -827,7 +974,7 @@ curve_new (GSGDialog * dialog, int optnum)
 	    val = optval[i];
 	  vector[i] = val;
 	}
-      gtk3_curve_set_vector (GTK_WIDGET (curve), optlen, vector);
+      gtk_sane_curve_set_vector (GTK_WIDGET (curve), optlen, vector);
     }
   else
     gtk_widget_set_sensitive (gamma, FALSE);
@@ -843,7 +990,7 @@ vector_new (GSGDialog * dialog, GtkWidget * vbox, int num_vopts, int *vopts)
   int i;
 
   notebook = gtk_notebook_new ();
-  gtk_box_pack_start (GTK_BOX (vbox), notebook, TRUE, TRUE, 0);
+  gsg_box_pack_start (vbox, notebook, TRUE, TRUE, 0);
 
   for (i = 0; i < num_vopts; ++i)
     {
@@ -853,17 +1000,13 @@ vector_new (GSGDialog * dialog, GtkWidget * vbox, int num_vopts, int *vopts)
       vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
       gtk_box_set_homogeneous (GTK_BOX (vbox), FALSE);
       gtk_notebook_append_page (GTK_NOTEBOOK (notebook), vbox, label);
-      gtk_widget_show (vbox);
-      gtk_widget_show (label);
 
       curve = curve_new (dialog, vopts[i]);
       if (curve)
-          gtk_box_pack_start (GTK_BOX (vbox), curve, TRUE, TRUE, 0);
-      gtk_widget_show (curve);
+          gsg_box_pack_start (vbox, curve, TRUE, TRUE, 0);
 
       dialog->element[vopts[i]].widget = curve;
     }
-  gtk_widget_show (notebook);
 }
 
 static void
@@ -873,7 +1016,8 @@ panel_destroy (GSGDialog * dialog)
   GSGDialogElement *elem;
   int i, j;
 
-  gtk_widget_destroy (dialog->main_hbox);
+  gtk_widget_unparent (dialog->main_hbox);
+  dialog->main_hbox = NULL;
 
   /* free the menu labels of integer/fix-point word-lists: */
   for (i = 0; i < dialog->num_elements; ++i)
@@ -928,25 +1072,23 @@ panel_build (GSGDialog * dialog)
     }
   gtk_box_set_homogeneous (GTK_BOX (option_vbox), FALSE);
 
-  gtk_box_pack_start (GTK_BOX (main_hbox), option_vbox, FALSE, FALSE, 0);
-  gtk_widget_show (option_vbox);
+  gsg_box_pack_start (main_hbox, option_vbox, FALSE, FALSE, 0);
 
   /* standard options vbox */
 
   standard_vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2); /* one column display */
   gtk_box_set_homogeneous (GTK_BOX (standard_vbox), FALSE);
-  gtk_widget_show (standard_vbox);
-  gtk_box_pack_start (GTK_BOX (option_vbox), standard_vbox, FALSE, FALSE, 0);
+  gsg_box_pack_start (option_vbox, standard_vbox, FALSE, FALSE, 0);
 
   /* advanced options page */
 
   advanced_vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
   gtk_box_set_homogeneous (GTK_BOX (advanced_vbox), FALSE);
-  gtk_box_pack_start (GTK_BOX (option_vbox), advanced_vbox, TRUE, TRUE, 0);
+  gsg_box_pack_start (option_vbox, advanced_vbox, TRUE, TRUE, 0);
 
   gsg_set_tooltips (preferences.tooltips_enabled);
 
-  gtk_container_add (GTK_CONTAINER (dialog->window), main_hbox);
+  gtk_box_append (GTK_BOX (dialog->window), main_hbox);
   dialog->main_hbox = main_hbox;
   dialog->advanced_vbox = advanced_vbox;
 
@@ -1021,9 +1163,8 @@ panel_build (GSGDialog * dialog)
 	  if (status != SANE_STATUS_GOOD)
 	    goto get_value_failed;
 
-	  button_new (parent, title, val, elem, dialog->tooltips, S_(opt->desc),
+	  button_new (parent, title, val, elem, S_(opt->desc),
 		      SANE_OPTION_IS_SETTABLE (opt->cap));
-	  gtk_widget_show (gtk_widget_get_parent (parent));
 	  break;
 
 	case SANE_TYPE_INT:
@@ -1054,7 +1195,6 @@ panel_build (GSGDialog * dialog)
 			 (opt->cap & SANE_CAP_AUTOMATIC), elem,
 			 S_(opt->desc),
 			 SANE_OPTION_IS_SETTABLE (opt->cap));
-	      gtk_widget_show (gtk_widget_get_parent (parent));
 	      break;
 
 	    case SANE_CONSTRAINT_WORD_LIST:
@@ -1082,7 +1222,6 @@ panel_build (GSGDialog * dialog)
 			       S_(opt->desc),
 			       SANE_OPTION_IS_SETTABLE (opt->cap));
 	      free (str_list);
-	      gtk_widget_show (gtk_widget_get_parent (parent));
 	      break;
 
 	    case SANE_CONSTRAINT_NONE:
@@ -1134,7 +1273,6 @@ panel_build (GSGDialog * dialog)
 			 (opt->cap & SANE_CAP_AUTOMATIC), elem,
 			 S_(opt->desc),
 			 SANE_OPTION_IS_SETTABLE (opt->cap));
-	      gtk_widget_show (gtk_widget_get_parent (parent));
 	      break;
 
 	    case SANE_CONSTRAINT_WORD_LIST:
@@ -1153,7 +1291,6 @@ panel_build (GSGDialog * dialog)
 			       S_(opt->desc),
 			       SANE_OPTION_IS_SETTABLE (opt->cap));
 	      free (str_list);
-	      gtk_widget_show (gtk_widget_get_parent (parent));
 	      break;
 
 	    case SANE_CONSTRAINT_NONE:
@@ -1190,14 +1327,12 @@ panel_build (GSGDialog * dialog)
 			       (char **) opt->constraint.string_list, buf,
 			       elem, S_(opt->desc),
 			       SANE_OPTION_IS_SETTABLE (opt->cap));
-	      gtk_widget_show (gtk_widget_get_parent (parent));
 	      break;
 
 	    case SANE_CONSTRAINT_NONE:
 	      text_entry_new (parent, title, buf, elem,
 			      S_(opt->desc),
 			      SANE_OPTION_IS_SETTABLE (opt->cap));
-	      gtk_widget_show (gtk_widget_get_parent (parent));
 	      break;
 
 	    default:
@@ -1219,15 +1354,12 @@ panel_build (GSGDialog * dialog)
 	  set_tooltip (button, S_(opt->desc));
 
 	  label = gtk_label_new (title);
-	  gtk_container_add (GTK_CONTAINER (button), label);
+	  gtk_button_set_child (GTK_BUTTON (button), label);
 
-	  gtk_box_pack_start (GTK_BOX (parent), button, FALSE, TRUE, 0);
+	  gsg_box_pack_start (parent, button, FALSE, TRUE, 0);
 
-	  gtk_widget_show (label);
-	  gtk_widget_show (button);
 
 	  elem->widget = button;
-	  gtk_widget_show (gtk_widget_get_parent (parent));
 	  break;
 
 	default:
@@ -1251,11 +1383,7 @@ panel_build (GSGDialog * dialog)
   if (num_vector_opts)
     vector_new (dialog, main_hbox, num_vector_opts, vector_opts);
 
-  if (dialog->advanced)
-    gtk_widget_show (dialog->advanced_vbox);
-  else
-    gtk_widget_hide (dialog->advanced_vbox);
-  gtk_widget_show (main_hbox);
+  gtk_widget_set_visible (dialog->advanced_vbox, dialog->advanced);
 }
 
 /* When an setting an option changes the dialog, everything may
@@ -1323,6 +1451,9 @@ gsg_create_dialog (GtkWidget * window, const char *device_name,
 void
 gsg_refresh_dialog (GSGDialog * dialog)
 {
+  if (!dialog)
+    return;
+
   panel_rebuild (dialog);
   if (dialog->param_change_callback)
     (*dialog->param_change_callback) (dialog, dialog->param_change_arg);
@@ -1371,7 +1502,7 @@ gsg_update_scan_window (GSGDialog * dialog)
 	      }
 	    if (old_val != new_val)
 	      g_signal_emit_by_name (G_OBJECT (elem->data),
-				       "value_changed");
+				       "value-changed");
 	    break;
 
 	  case SANE_CONSTRAINT_WORD_LIST:
@@ -1380,9 +1511,9 @@ gsg_update_scan_window (GSGDialog * dialog)
 	    else
 	      sprintf (str, "%g", SANE_UNFIX (word));
 	    /* XXX maybe we should call this only when the value changes... */
-            gtk_combo_box_set_active (GTK_COMBO_BOX (elem->widget),
-                                         option_menu_lookup (elem->menu,
-	     						     str));
+            gtk_drop_down_set_selected (GTK_DROP_DOWN (elem->widget),
+                                        option_menu_lookup (elem->menu,
+	     						    str));
 	    break;
 
 	  default:
@@ -1402,6 +1533,9 @@ gsg_sync (GSGDialog * dialog)
   SANE_Word *optval;
   int i, j, optlen;
   GtkWidget *curve;
+
+  if (!dialog)
+    return;
 
   for (i = 1; i < dialog->num_elements; ++i)
     {
@@ -1426,8 +1560,8 @@ gsg_sync (GSGDialog * dialog)
       optval = alloca (optlen * sizeof (optval[0]));
       vector = alloca (optlen * sizeof (vector[0]));
 
-      curve = GTK3_GAMMA_CURVE (dialog->element[i].widget)->curve;
-      gtk3_curve_get_vector (GTK_WIDGET (curve), optlen, vector);
+      curve = GTK_SANE_GAMMA_CURVE (dialog->element[i].widget)->curve;
+      gtk_sane_curve_get_vector (GTK_WIDGET (curve), optlen, vector);
       for (j = 0; j < optlen; ++j)
 	{
 	  val = vector[j];
@@ -1444,6 +1578,11 @@ gsg_sync (GSGDialog * dialog)
 void
 gsg_set_advanced (GSGDialog * dialog, int advanced)
 {
+  /* xcam offers its Preferences menu before a device (and therefore the
+     option panel) exists; remember the preference and wait for the panel.  */
+  if (!dialog)
+    return;
+
   dialog->advanced = advanced;
   panel_rebuild (dialog);
 }
@@ -1454,37 +1593,33 @@ static GtkCssProvider *css_prov = NULL;
 void
 gsg_set_tooltips (int enable)
 {
-  if (enable)
-  {
-    if (css_prov) {
-      gtk_style_context_remove_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(css_prov));
-      g_object_unref(css_prov);
-    }
-    css_prov = gtk_css_provider_new();
-    const gchar style[] = "tooltip {opacity:1;}";
-    gtk_css_provider_load_from_data(css_prov, style, -1, NULL);
-    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(css_prov),
-                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-  }
-  else
-  {
-    if (css_prov) {
-      gtk_style_context_remove_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(css_prov));
-      g_object_unref(css_prov);
-    }
-    css_prov = gtk_css_provider_new();
-    const gchar style[] = "tooltip {opacity:0;}";
-    gtk_css_provider_load_from_data(css_prov, style, -1, NULL);
-    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(css_prov),
-                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  const gchar *style = enable ? "tooltip {opacity:1;}" : "tooltip {opacity:0;}";
+  GdkDisplay *display = gdk_display_get_default ();
 
-  }
+  if (display == NULL)
+    return;
 
+  if (css_prov)
+    {
+      gtk_style_context_remove_provider_for_display (display,
+                                                     GTK_STYLE_PROVIDER (css_prov));
+      g_object_unref (css_prov);
+      css_prov = NULL;
+    }
+
+  css_prov = gtk_css_provider_new ();
+  gtk_css_provider_load_from_string (css_prov, style);
+  gtk_style_context_add_provider_for_display (display,
+                                              GTK_STYLE_PROVIDER (css_prov),
+                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
 void
 gsg_set_twocolumn (GSGDialog * dialog, int twocolumn)
 {
+  if (!dialog)
+    return;
+
   dialog->twocolumn = twocolumn;
   panel_rebuild (dialog);
 }
@@ -1494,6 +1629,10 @@ gsg_set_sensitivity (GSGDialog * dialog, int sensitive)
 {
   const SANE_Option_Descriptor *opt;
   int i;
+
+  /* xcam exposes its action row before a device is selected.  */
+  if (!dialog)
+    return;
 
   for (i = 0; i < dialog->num_elements; ++i)
     {

@@ -60,68 +60,11 @@
 
 #define OUTFILENAME	"out.pnm"
 
-#ifdef HAVE_LIBGIMP_GIMP_H
-
-#include <libgimp/gimp.h>
-
-# ifdef HAVE_LIBGIMP_GIMPFEATURES_H
-#  include <libgimp/gimpfeatures.h>
-# elif defined(ENABLE_GIMP_1_2)
-#  define GIMP_CHECK_VERSION(major, minor, micro) 0
-# endif	/* HAVE_LIBGIMP_GIMPFEATURES_H */
-
-#ifndef ENABLE_GIMP_1_2
-# define GIMP_HAVE_RESOLUTION_INFO
-#endif /* !ENABLE_GIMP_1_2 */
-
-# ifdef GIMP_CHECK_VERSION
-#  if GIMP_CHECK_VERSION(1,1,25)
-/* ok, we have the new gimp interface */
-#  else
-/* we have the old gimp interface and need the compatibility header file */
-#   include "xscanimage-gimp-1_0-compat.h"
-#  endif
-# else
-#  ifdef ENABLE_GIMP_1_2
-/* we have the old gimp interface and need the compatibility header file */
-#   include "xscanimage-gimp-1_0-compat.h"
-#  endif /* ENABLE_GIMP_1_2 */
-# endif
-
-#ifdef _
-#undef _
-#endif
-
-#define _(v) g_dgettext("sane-frontends", v)
-
-static void query (void);
-#ifndef ENABLE_GIMP_1_2
-static void run (const gchar * name, gint nparams, const GimpParam * param,
-		 gint * nreturn_vals, GimpParam ** return_vals);
-#else
-static void run (char *name, int nparams, GimpParam * param,
-		 int *nreturn_vals, GimpParam ** return_vals);
-#endif /* !ENABLE_GIMP_1_2 */
-
-GimpPlugInInfo PLUG_IN_INFO = {
-  NULL,				/* init_proc */
-  NULL,				/* quit_proc */
-  query,			/* query_proc */
-  run,				/* run_proc */
-};
-
-#endif /* HAVE_LIBGIMP_GIMP_H */
-
 #define DBG_fatal 0
 #define DBG_error 1
 #define DBG_warning 2
 #define DBG_info 3
 #define DBG_debug 4
-
-enum
-{
-  STANDALONE, SANE_GIMP_EXTENSION
-};
 
 struct scan_win_t
 {
@@ -133,7 +76,6 @@ struct scan_win_t
   GtkWidget *preview_button;
   GtkWidget *scan_button;
   Preview *preview;
-  gint32 mode;
   /* various scanning related state: */
   size_t num_bytes;
   size_t bytes_read;
@@ -147,16 +89,6 @@ struct scan_win_t
   long header_size;
   gboolean have_odd_byte;
   guint8 odd_byte;
-#ifdef HAVE_LIBGIMP_GIMP_H
-  /* for GIMP mode: */
-  gint32 image_ID;
-  gint32 layer_ID;
-  GimpDrawable *drawable;
-  guchar *tile;
-  unsigned tile_offset;
-  GimpPixelRgn region;
-  int first_frame;		/* used for RED/GREEN/BLUE frames */
-#endif
 }
 scan_win;
 
@@ -175,8 +107,9 @@ static struct option long_options[] = {
 };
 
 
-static int gtk_quit_flag;	/* Call gtk_main_quit() only if at least one device
-				   device is found. */
+static int gtk_quit_flag;	/* Quit the main loop only if at least one device
+				   was found. */
+static GMainLoop *main_loop;
 
 /* forward declarations: */
 
@@ -201,304 +134,6 @@ typedef struct {
     GtkWidget *dialog;
     GtkWidget *spinner;
 } ScanUI;
-
-#ifdef HAVE_LIBGIMP_GIMP_H
-
-static int
-encode_devname (const char *devname, int n, char *buf)
-{
-  static const char hexdigit[] = "0123456789abcdef";
-  char *dst, *limit;
-  const char *src;
-  char ch;
-
-  DBG_INIT ();
-
-  DBG (DBG_debug, "encode_devname\n");
-  limit = buf + n;
-  for (src = devname, dst = buf; *src; ++src)
-    {
-      if (dst >= limit)
-	return -1;
-
-      ch = *src;
-      /* don't use the ctype.h macros here since we don't want to
-         allow anything non-ASCII here... */
-      if ((ch >= '0' && ch <= '9')
-	  || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'))
-	*dst++ = ch;
-      else
-	{
-	  /* encode */
-
-	  if (dst + 4 >= limit)
-	    return -1;
-
-	  *dst++ = '-';
-	  if (ch == '-')
-	    *dst++ = '-';
-	  else
-	    {
-	      *dst++ = hexdigit[(ch >> 4) & 0x0f];
-	      *dst++ = hexdigit[(ch >> 0) & 0x0f];
-	      *dst++ = '-';
-	    }
-	}
-    }
-  if (dst >= limit)
-    return -1;
-  *dst = '\0';
-  DBG (DBG_debug, "encode_devname: %s --> %s\n", devname, buf);
-
-  return 0;
-}
-
-static int
-decode_devname (const char *encoded_devname, int n, char *buf)
-{
-  char *dst, *limit;
-  const char *src;
-  char ch, val;
-
-  DBG_INIT ();
-
-  DBG (DBG_debug, "decode_devname\n");
-  limit = buf + n;
-  for (src = encoded_devname, dst = buf; *src; ++dst)
-    {
-      if (dst >= limit)
-	return -1;
-
-      ch = *src++;
-      /* don't use the ctype.h macros here since we don't want to
-         allow anything non-ASCII here... */
-      if (ch != '-')
-	*dst = ch;
-      else
-	{
-	  /* decode */
-
-	  ch = *src++;
-	  if (ch == '-')
-	    *dst = ch;
-	  else
-	    {
-	      if (ch >= 'a' && ch <= 'f')
-		val = (ch - 'a') + 10;
-	      else
-		val = (ch - '0');
-	      val <<= 4;
-
-	      ch = *src++;
-	      if (ch >= 'a' && ch <= 'f')
-		val |= (ch - 'a') + 10;
-	      else
-		val |= (ch - '0');
-
-	      *dst = val;
-
-	      ++src;		/* simply skip terminating '-' for now... */
-	    }
-	}
-    }
-  if (dst >= limit)
-    return -1;
-  *dst = '\0';
-  DBG (DBG_debug, "deccode_devname: %s -> %s\n", encoded_devname, buf);
-  return 0;
-}
-
-static void
-query (void)
-{
-  static GimpParamDef args[] = {
-    {GIMP_PDB_INT32, "run_mode", "Interactive, non-interactive"},
-  };
-  static GimpParamDef *return_vals = NULL;
-  static int nargs = sizeof (args) / sizeof (args[0]);
-  static int nreturn_vals = 0;
-  char mpath[1024];
-  char name[1024];
-  size_t len;
-  int i, j;
-  SANE_Status status;
-
-  DBG_INIT ();
-
-  DBG (DBG_debug, "query\n");
-  gimp_install_procedure ("xscanimage",
-			  _("Front-end to the SANE interface"),
-			  _("This function provides access to scanners and other image acquisition "
-			  "devices through the SANE (Scanner Access Now Easy) interface."),
-			  _("Andy Beck, Tristan Tarrant, and David Mosberger"),
-			  _("Andy Beck, Tristan Tarrant, and David Mosberger"),
-			  _("8th June 1997"),
-			  _("<Toolbox>/File/Acquire/xscanimage/Device dialog..."),
-			  NULL,
-			  GIMP_EXTENSION,
-			  nargs, nreturn_vals, args, return_vals);
-
-  status = sane_init (0, 0);
-  if (status != SANE_STATUS_GOOD)
-    {
-      DBG (DBG_fatal, "query: sane_init failed: %s\n",
-	   sane_strstatus (status));
-      exit (1);
-    }
-
-  status = sane_get_devices (&devlist, SANE_FALSE);
-  if (status != SANE_STATUS_GOOD)
-    {
-      DBG (DBG_fatal, "query: sane_get_devices failed: %s\n",
-	   sane_strstatus (status));
-      exit (1);
-    }
-
-  for (i = 0; devlist[i]; ++i)
-    {
-      strcpy (name, "xscanimage-");
-      if (encode_devname (devlist[i]->name, sizeof (name) - 11, name + 11) <
-	  0)
-	continue;		/* name too long... */
-
-      strncpy (mpath, "<Toolbox>/File/Acquire/xscanimage/", sizeof (mpath));
-      len = strlen (mpath);
-      for (j = 0; devlist[i]->name[j]; ++j)
-	{
-	  if (devlist[i]->name[j] == '/')
-	    mpath[len++] = '\'';
-	  else
-	    mpath[len++] = devlist[i]->name[j];
-	}
-      mpath[len++] = '\0';
-
-      gimp_install_procedure
-	(name, _("Front-end to the SANE interface"),
-	 _("This function provides access to scanners and other image "
-	 "acquisition devices through the SANE (Scanner Access Now Easy) "
-	 "interface."),
-	 _("Andy Beck, Tristan Tarrant, and David Mosberger"),
-	 _("Andy Beck, Tristan Tarrant, and David Mosberger"),
-	 _("8th June 1997"), mpath, NULL, GIMP_EXTENSION,
-	 nargs, nreturn_vals, args, return_vals);
-    }
-  sane_exit ();
-  DBG (DBG_debug, "query: finished\n");
-}
-
-#ifndef ENABLE_GIMP_1_2
-static void
-run (const gchar * name, gint nparams, const GimpParam * param,
-     gint * nreturn_vals, GimpParam ** return_vals)
-#else
-static void
-run (char *name, int nparams, GimpParam * param,
-     int *nreturn_vals, GimpParam ** return_vals)
-#endif				/* !ENABLE_GIMP_1_2 */
-{
-  static GimpParam values[2];
-#ifndef ENABLE_GIMP_1_2
-  GimpRunMode run_mode;
-#else
-  GimpRunModeType run_mode;
-#endif /* !ENABLE_GIMP_1_2 */
-  char devname[1024];
-  char *args[2];
-  int nargs;
-
-  DBG (DBG_debug, "run\n");
-  run_mode = param[0].data.d_int32;
-  scan_win.mode = SANE_GIMP_EXTENSION;
-
-  *nreturn_vals = 1;
-  *return_vals = values;
-
-  values[0].type = GIMP_PDB_STATUS;
-  values[0].data.d_status = GIMP_PDB_CALLING_ERROR;
-
-  nargs = 0;
-  args[nargs++] = "xscanimage";
-
-  seldev = -1;
-  if (strncmp (name, "xscanimage-", 11) == 0)
-    {
-      if (decode_devname (name + 11, sizeof (devname), devname) < 0)
-	return;			/* name too long */
-      args[nargs++] = devname;
-    }
-
-  switch (run_mode)
-    {
-    case GIMP_RUN_INTERACTIVE:
-#ifndef ENABLE_GIMP_1_2
-      gimp_extension_ack ();
-#endif /* !ENABLE_GIMP_1_2 */
-      interface (nargs, args);
-      values[0].data.d_status = GIMP_PDB_SUCCESS;
-      break;
-
-    case GIMP_RUN_NONINTERACTIVE:
-      /*  Make sure all the arguments are there!  */
-      break;
-
-    case GIMP_RUN_WITH_LAST_VALS:
-      /*  Possibly retrieve data  */
-      break;
-
-    default:
-      break;
-    }
-  DBG (DBG_debug, "run: finished\n");
-}
-
-static void
-null_print_func (const gchar * msg)
-{
-}
-
-#endif /* HAVE_LIBGIMP_GIMP_H */
-
-#ifdef GIMP_HAVE_RESOLUTION_INFO
-static SANE_Word
-get_resolution (SANE_Handle dev)
-{
-  SANE_Status status;
-  SANE_Word resolution;
-  SANE_Int num_options, i;
-  const SANE_Option_Descriptor *option_desc;
-
-  DBG (DBG_debug, "get_resolution\n");
-  status =
-    sane_control_option (dev, 0, SANE_ACTION_GET_VALUE, &num_options, 0);
-  if (status != SANE_STATUS_GOOD)
-    return 0;
-
-  for (i = 1; i < num_options; i++)
-    {
-      option_desc = sane_get_option_descriptor (dev, i);
-      if (option_desc)
-	if (option_desc->name)
-	  {
-	    if (strncmp (option_desc->name, SANE_NAME_SCAN_RESOLUTION,
-			 sizeof (SANE_NAME_SCAN_RESOLUTION)) == 0)
-	      {
-		status = sane_control_option (dev, i, SANE_ACTION_GET_VALUE,
-					      &resolution, 0);
-		if (status == SANE_STATUS_GOOD)
-		  {
-		    if (option_desc->type == SANE_TYPE_INT)
-		      return resolution;
-		    else if (option_desc->type == SANE_TYPE_FIXED)
-		      return (SANE_Word) SANE_UNFIX (resolution);
-		  }
-		return 0;
-	      }
-	  }
-    }
-  DBG (DBG_debug, "get_resolution: finished\n");
-  return 0;
-}
-#endif
 
 static void
 update_preview (GSGDialog * dialog, void *arg)
@@ -616,31 +251,27 @@ quit_xscanimage (void)
     }
   while (gsg_message_dialog_active)
     {
-      if (!gtk_events_pending ())
+      if (!g_main_context_pending (NULL))
 	usleep (100000);
-      gtk_main_iteration ();
+      gsg_pump_events ();
     }
   pref_xscanimage_save ();
   if (dialog && gsg_dialog_get_device (dialog))
     sane_close (gsg_dialog_get_device (dialog));
   sane_exit ();
   if (gtk_quit_flag == 1)
-    gtk_main_quit ();
-#ifdef HAVE_LIBGIMP_GIMP_H
-  if (scan_win.mode == SANE_GIMP_EXTENSION)
-    gimp_quit ();
-#endif
+    g_main_loop_quit (main_loop);
   DBG (DBG_debug, "quit_xscanimage: exiting\n");
   exit (0);
 }
 
 /* Invoked when window manager's "delete" (or "close") function is
    invoked.  */
-static gint
-scan_win_delete (GtkWidget * w, gpointer data)
+static gboolean
+scan_win_delete (GtkWindow * window, gpointer data)
 {
   quit_xscanimage ();
-  return FALSE;
+  return TRUE;
 }
 
 static void
@@ -674,89 +305,6 @@ scan_preview (GtkWidget * widget, gpointer call_data)
 	}
 	DBG (DBG_debug, "scan_preview: finished\n");
 }
-
-#ifdef HAVE_LIBGIMP_GIMP_H
-
-static const Babl*
-_gimp_babl_get_format (void)
-{
-  if (gimp_drawable_is_rgb (scan_win.layer_ID))
-     {
-         if (gimp_drawable_has_alpha (scan_win.layer_ID))
-            return babl_format ("R'G'B'A u8");
-         else
-            return babl_format ("R'G'B' u8");
-     }
-  else
-     {
-         if (gimp_drawable_has_alpha (scan_win.layer_ID))
-            return babl_format ("Y'A u8");
-         else
-           return babl_format ("Y' u8");
-     }
-   return NULL;  
-}
-
-static void
-advance (void)
-{
-  DBG (DBG_debug, "advance\n");
-
-  if (++scan_win.x >= scan_win.param.pixels_per_line)
-    {
-      int tile_height = gimp_tile_height ();
-
-      scan_win.x = 0;
-      ++scan_win.y;
-      if (scan_win.y % tile_height == 0)
-	{
-          GeglBuffer* buffer;
-          const Babl *format;
-
-          buffer = gimp_drawable_get_buffer(scan_win.layer_ID);
-          gegl_buffer_set(buffer,GEGL_RECTANGLE(0, scan_win.y - tile_height,
-				                scan_win.param.pixels_per_line,
-					       	tile_height),
-			                        0, NULL, scan_win.tile, GEGL_AUTO_ROWSTRIDE);
-          g_object_unref(buffer);
-	  if (scan_win.param.format >= SANE_FRAME_RED
-	      && scan_win.param.format <= SANE_FRAME_BLUE)
-	    {
-	      int height;
-
-	      scan_win.tile_offset %= 3;
-	      if (!scan_win.first_frame)
-		{
-		  /* get the data for the existing tile: */
-		  height = tile_height;
-		  if (scan_win.y + height >= scan_win.param.lines)
-		    height = scan_win.param.lines - scan_win.y;
-	   
-         format = _gimp_babl_get_format ();
-         if (format != NULL)
-           {
-              buffer  = gimp_drawable_get_buffer (scan_win.layer_ID);
-              gegl_buffer_get (buffer,
-                                         GEGL_RECTANGLE (0,
-                                         scan_win.y,
-					                     scan_win.param.pixels_per_line,
-					                    height),
-					                    1.0,
-                                       format,
-                                       scan_win.tile,
-                                       GEGL_AUTO_ROWSTRIDE, GEGL_ABYSS_NONE);
-              g_object_unref (buffer);
-		   }
-		}
-	    }
-	  else
-	    scan_win.tile_offset = 0;
-	}
-    }
-  DBG (DBG_debug, "advance: finished\n");
-}
-
-#endif /* HAVE_LIBGIMP_GIMP_H */
 
 static void
 write_swapped_words (FILE * f, char *buf, guint len)
@@ -815,8 +363,7 @@ input_available (gpointer data, gint source, GIOCondition cond)
 		{
 		  if (scan_win.input_tag < 0)
 		    {
-		      while (gtk_events_pending ())
-			gtk_main_iteration ();
+gsg_pump_events ();
 		    }
 		  else
 		    {
@@ -840,8 +387,7 @@ input_available (gpointer data, gint source, GIOCondition cond)
 	{
 	  if (scan_win.input_tag < 0)
 	    {
-	      while (gtk_events_pending ())
-		gtk_main_iteration ();
+gsg_pump_events ();
 	      continue;
 	    }
 	  else
@@ -852,152 +398,32 @@ input_available (gpointer data, gint source, GIOCondition cond)
       progress_update (scan_win.progress,
 		       scan_win.bytes_read / (gfloat) scan_win.num_bytes);
       if (scan_win.input_tag < 0)
-	while (gtk_events_pending ())
-	  gtk_main_iteration ();
+gsg_pump_events ();
 
       switch (scan_win.param.format)
 	{
 	case SANE_FRAME_GRAY:
-	  if (scan_win.mode == STANDALONE)
-	    {
-	      if (scan_win.param.depth > 8 && little_endian)
-		write_swapped_words (scan_win.out, buf, len);
-	      else
-		fwrite (buf, 1, len, scan_win.out);
-	    }
-#ifdef HAVE_LIBGIMP_GIMP_H
+	  if (scan_win.param.depth > 8 && little_endian)
+	    write_swapped_words (scan_win.out, buf, len);
 	  else
-	    {
-	      switch (scan_win.param.depth)
-		{
-		case 1:
-		  for (i = 0; i < len; ++i)
-		    {
-		      u_char mask;
-		      int j;
-
-		      mask = buf[i];
-		      for (j = 7; j >= 0; --j)
-			{
-			  u_char gl = (mask & (1 << j)) ? 0x00 : 0xff;
-			  scan_win.tile[scan_win.tile_offset++] = gl;
-			  advance ();
-			  if (scan_win.x == 0)
-			    break;
-			}
-		    }
-		  break;
-
-		case 8:
-		  for (i = 0; i < len; ++i)
-		    {
-		      scan_win.tile[scan_win.tile_offset++] = buf[i];
-		      advance ();
-		    }
-		  break;
-
-		default:
-		  goto bad_depth;
-		}
-	    }
-#endif /* HAVE_LIBGIMP_GIMP_H */
+	    fwrite (buf, 1, len, scan_win.out);
 	  break;
 
 	case SANE_FRAME_RGB:
-	  if (scan_win.mode == STANDALONE)
-	    {
-	      if (scan_win.param.depth > 8 && little_endian)
-		write_swapped_words (scan_win.out, buf, len);
-	      else
-		fwrite (buf, 1, len, scan_win.out);
-	    }
-#ifdef HAVE_LIBGIMP_GIMP_H
+	  if (scan_win.param.depth > 8 && little_endian)
+	    write_swapped_words (scan_win.out, buf, len);
 	  else
-	    {
-	      switch (scan_win.param.depth)
-		{
-		case 1:
-		  if (scan_win.param.format == SANE_FRAME_RGB)
-		    goto bad_depth;
-		  for (i = 0; i < len; ++i)
-		    {
-		      u_char mask;
-		      int j;
-
-		      mask = buf[i];
-		      for (j = 0; j < 8; ++j)
-			{
-			  u_char gl = (mask & 1) ? 0xff : 0x00;
-			  mask >>= 1;
-			  scan_win.tile[scan_win.tile_offset++] = gl;
-			  advance ();
-			  if (scan_win.x == 0)
-			    break;
-			}
-		    }
-		  break;
-
-		case 8:
-		  for (i = 0; i < len; ++i)
-		    {
-		      scan_win.tile[scan_win.tile_offset++] = buf[i];
-		      if (scan_win.tile_offset % 3 == 0)
-			advance ();
-		    }
-		  break;
-
-		default:
-		  goto bad_depth;
-		}
-	    }
-#endif /* HAVE_LIBGIMP_GIMP_H */
+	    fwrite (buf, 1, len, scan_win.out);
 	  break;
 
 	case SANE_FRAME_RED:
 	case SANE_FRAME_GREEN:
 	case SANE_FRAME_BLUE:
-	  if (scan_win.mode == STANDALONE)
-	    for (i = 0; i < len; ++i)
-	      {
-		fwrite (buf + i, 1, 1, scan_win.out);
-		fseek (scan_win.out, 2, SEEK_CUR);
-	      }
-#ifdef HAVE_LIBGIMP_GIMP_H
-	  else
+	  for (i = 0; i < len; ++i)
 	    {
-	      switch (scan_win.param.depth)
-		{
-		case 1:
-		  for (i = 0; i < len; ++i)
-		    {
-		      u_char mask;
-		      int j;
-
-		      mask = buf[i];
-		      for (j = 0; j < 8; ++j)
-			{
-			  u_char gl = (mask & 1) ? 0xff : 0x00;
-			  mask >>= 1;
-			  scan_win.tile[scan_win.tile_offset] = gl;
-			  scan_win.tile_offset += 3;
-			  advance ();
-			  if (scan_win.x == 0)
-			    break;
-			}
-		    }
-		  break;
-
-		case 8:
-		  for (i = 0; i < len; ++i)
-		    {
-		      scan_win.tile[scan_win.tile_offset] = buf[i];
-		      scan_win.tile_offset += 3;
-		      advance ();
-		    }
-		  break;
-		}
+	      fwrite (buf + i, 1, 1, scan_win.out);
+	      fseek (scan_win.out, 2, SEEK_CUR);
 	    }
-#endif /* HAVE_LIBGIMP_GIMP_H */
 	  break;
 
 	default:
@@ -1009,15 +435,6 @@ input_available (gpointer data, gint source, GIOCondition cond)
     }
   DBG (DBG_debug, "input_available: finished\n");
   return TRUE;
-
-#ifdef HAVE_LIBGIMP_GIMP_H
-bad_depth:
-  snprintf (buf, sizeof (buf), _("Cannot handle depth %d."),
-	    scan_win.param.depth);
-  gsg_error (buf);
-  scan_done ();
-  return FALSE;
-#endif
 }
 
 static void
@@ -1045,36 +462,8 @@ scan_done (void)
   scan_win.progress = 0;
   scan_win.header_size = 0;
 
-  if (scan_win.mode == STANDALONE)
-    {
-      fclose (scan_win.out);
-      scan_win.out = 0;
-    }
-#ifdef HAVE_LIBGIMP_GIMP_H
-  else
-    {
-      int remaining;
-
-      /* GIMP mode */
-      if (scan_win.y > scan_win.param.lines)
-	scan_win.y = scan_win.param.lines;
-
-      remaining = scan_win.y % gimp_tile_height ();
-      if (remaining)
-      {
-        GeglBuffer* buffer;
-        buffer = gimp_drawable_get_buffer(scan_win.layer_ID);
-        gegl_buffer_set(buffer,GEGL_RECTANGLE(0, scan_win.y - remaining,
-	      		                scan_win.param.pixels_per_line,
-	      			       	remaining),
-	      	                        0, NULL, scan_win.tile, GEGL_AUTO_ROWSTRIDE);
-        g_object_unref(buffer);
-      }
-      gimp_display_new (scan_win.image_ID);
-      g_free (scan_win.tile);
-      scan_win.tile = 0;
-    }
-#endif /* HAVE_LIBGIMP_GIMP_H */
+  fclose (scan_win.out);
+  scan_win.out = 0;
   DBG (DBG_debug, "scan_done: finished\n");
 }
 
@@ -1092,10 +481,6 @@ scan_start (void)
   SANE_Status status;
   SANE_Handle dev = gsg_dialog_get_device (dialog);
 
-#ifdef HAVE_LIBGIMP_GIMP_H
-  SANE_Word resolution;
-#endif /* HAVE_LIBGIMP_GIMP_H */
-
   const char *frame_type = 0;
   char buf[256];
   int fd;
@@ -1108,67 +493,10 @@ scan_start (void)
   gtk_widget_set_sensitive (scan_win.scan_button, FALSE);
   gtk_widget_set_sensitive (scan_win.menubar, FALSE);
 
-#ifdef HAVE_LIBGIMP_GIMP_H
-  if (scan_win.mode == SANE_GIMP_EXTENSION && scan_win.tile)
-    {
-      const Babl *format;
-      GeglBuffer* buffer;
-      int height, remaining;
-
-      /* write the last tile of the frame to the GIMP region: */
-
-      if (scan_win.y > scan_win.param.lines)	/* sanity check */
-	scan_win.y = scan_win.param.lines;
-
-      remaining = scan_win.y % gimp_tile_height ();
-      if (remaining)
-      {
-        buffer = gimp_drawable_get_buffer(scan_win.layer_ID);
-        gegl_buffer_set(buffer,GEGL_RECTANGLE(0, scan_win.y - remaining,
-	      		                scan_win.param.pixels_per_line,
-	      			       	remaining),
-	      	                        0, NULL, scan_win.tile, GEGL_AUTO_ROWSTRIDE);
-        g_object_unref(buffer);
-      }
-
-      /* initialize the tile with the first tile of the GIMP region: */
-
-      height = gimp_tile_height ();
-      if (height >= scan_win.param.lines)
-	height = scan_win.param.lines;
-
-      format = _gimp_babl_get_format ();
-      if (format != NULL)
-        {
-            buffer  = gimp_drawable_get_buffer (scan_win.layer_ID);
-            gegl_buffer_get (buffer,
-                                       GEGL_RECTANGLE (0,
-                                       0,
-		                               scan_win.param.pixels_per_line,
-					                   height),
-					                   1.0,
-                                       format,
-                                       scan_win.tile,
-                                       GEGL_AUTO_ROWSTRIDE, GEGL_ABYSS_NONE);
-            g_object_unref (buffer);
-		 }
-      /*
-      gegl_buffer_get (buffer,
-                       GEGL_RECTANGLE (0, 0, scan_win.param.pixels_per_line, height), 1.0,
-                       format, scan_win.tile,
-                       GEGL_AUTO_ROWSTRIDE, GEGL_ABYSS_NONE);
-*/
-    }
-#endif /* HAVE_LIBGIMP_GIMP_H */
-
-#ifdef GIMP_HAVE_RESOLUTION_INFO
-  resolution = get_resolution (dev);
-#endif
 
   scan_win.x = scan_win.y = 0;
 
-  while (gtk_events_pending ())
-    gtk_main_iteration ();
+gsg_pump_events ();
 
   status = sane_start (dev);
 #ifdef SANE_STATUS_WARMING_UP
@@ -1190,8 +518,7 @@ scan_start (void)
       /* we assume that warming up won't exceed 60 seconds */
       progress_update (scan_win.progress, (gfloat)(current.tv_sec - start.tv_sec) / (gfloat) 60);
 #endif
-          while (gtk_events_pending ())
-	    gtk_main_iteration ();
+gsg_pump_events ();
           status = sane_start (dev);
 	}
       progress_free (scan_win.progress);
@@ -1252,8 +579,7 @@ scan_start (void)
       break;
     }
 
-  if (scan_win.mode == STANDALONE)
-    {				/* We are running in standalone mode */
+  {				/* standalone mode */
       if (!scan_win.header_size)
 	{
 	  switch (scan_win.param.format)
@@ -1299,70 +625,6 @@ scan_start (void)
       snprintf (buf, sizeof (buf), _("Receiving %s data for `%s'..."),
 		frame_type, preferences.filename);
     }
-#ifdef HAVE_LIBGIMP_GIMP_H
-  else
-    {
-      size_t tile_size;
-
-      /* We are running under the GIMP */
-      /* Check whether the selected bit depth is supported by the Gimp */
-      if (scan_win.param.depth > 8)
-	{
-	  gsg_set_sensitivity (dialog, TRUE);
-	  gtk_widget_set_sensitive (scan_win.scan_button, TRUE);
-	  snprintf (buf, sizeof (buf), _("The Gimp doesn't support images "
-		    "with %d bits/channel."), scan_win.param.depth);
-	  gsg_error (buf);
-	  return;
-	}
-
-      scan_win.tile_offset = 0;
-      tile_size = scan_win.param.pixels_per_line * gimp_tile_height ();
-      if (scan_win.param.format != SANE_FRAME_GRAY)
-	tile_size *= 3;		/* 24 bits/pixel */
-      if (scan_win.tile)
-	scan_win.first_frame = 0;
-      else
-	{
-	  GimpImageType image_type = GIMP_RGB;
-	  GimpImageType drawable_type = GIMP_RGB_IMAGE;
-
-	  if (scan_win.param.format == SANE_FRAME_GRAY)
-	    {
-	      image_type = GIMP_GRAY;
-	      drawable_type = GIMP_GRAY_IMAGE;
-	    }
-
-	  scan_win.image_ID = gimp_image_new (scan_win.param.pixels_per_line,
-					      scan_win.param.lines,
-					      image_type);
-
-	  if (resolution > 0)
-	    gimp_image_set_resolution (scan_win.image_ID, resolution,
-				       resolution);
-
-	  scan_win.layer_ID = gimp_layer_new (scan_win.image_ID, "Background",
-				     scan_win.param.pixels_per_line,
-				     scan_win.param.lines,
-				     drawable_type, 100, GIMP_NORMAL_MODE);
-	  gimp_image_get_default_new_layer_mode (scan_win.image_ID);
-	  gimp_image_insert_layer (scan_win.image_ID, scan_win.layer_ID, -1, 0);
-/*
-	  scan_win.drawable = gimp_drawable_get (layer_ID);
-	  gimp_pixel_rgn_init (&scan_win.region, scan_win.drawable, 0, 0,
-			       scan_win.drawable->width,
-			       scan_win.drawable->height, TRUE, FALSE);
-*/
-	  scan_win.tile = g_new (guchar, tile_size);
-	  scan_win.first_frame = 1;
-	}
-      if (scan_win.param.format >= SANE_FRAME_RED
-	  && scan_win.param.format <= SANE_FRAME_BLUE)
-	scan_win.tile_offset = scan_win.param.format - SANE_FRAME_RED;
-      snprintf (buf, sizeof (buf), _("Receiving %s data for GIMP..."),
-		frame_type);
-    }
-#endif /* HAVE_LIBGIMP_GIMP_H */
   if (scan_win.progress)
     progress_free (scan_win.progress);
   scan_win.progress = progress_new ("Scanning", buf, GTK_WINDOW(scan_win.shell),
@@ -1380,8 +642,7 @@ scan_start (void)
   }
   else
     {
-      while (gtk_events_pending ())
-	gtk_main_iteration ();
+gsg_pump_events ();
       input_available (0, -1, G_IO_IN);
     }
   DBG (DBG_debug, "scan_start: finished\n");
@@ -1395,8 +656,7 @@ scan_dialog (GtkWidget * widget, gpointer call_data)
   char testfilename[256];
 
   DBG (DBG_debug, "scan_dialog\n");
-  if (scan_win.mode == STANDALONE)
-    {				/* We are running in standalone mode */
+  {				/* standalone mode */
       /* test for pnm formats */
       strncpy (testfilename, preferences.filename, sizeof (testfilename));
       testfilename[sizeof (testfilename) - 1] = 0;
@@ -1460,37 +720,15 @@ zoom_out_preview (GtkWidget * widget, gpointer data)
 #endif /* 0 */
 
 static void
-files_exit_callback (GtkWidget * widget, gpointer data)
+files_exit_callback (GSimpleAction *action, GVariant *parameter, gpointer data)
 {
   quit_xscanimage ();
 }
 
-static GtkWidget *
-files_build_menu (void)
-{
-  GtkWidget *menu, *item;
-
-  DBG (DBG_debug, "files_build_menu\n");
-  menu = gtk_menu_new ();
-
-  item = gtk_menu_item_new ();
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  gtk_widget_show (item);
-
-  item = gtk_menu_item_new_with_label (_("Exit"));
-  gtk_container_add (GTK_CONTAINER (menu), item);
-  g_signal_connect (G_OBJECT (item), "activate",
-		      G_CALLBACK (files_exit_callback), 0);
-  gtk_widget_show (item);
-
-  DBG (DBG_debug, "files_build_menu: finished\n");
-  return menu;
-}
-
 static void
-pref_set_unit_callback (GtkWidget * widget, gpointer data)
+pref_set_unit_callback (GSimpleAction *action, GVariant *parameter, gpointer data)
 {
-  const char *unit = data;
+  const char *unit = g_variant_get_string (parameter, NULL);
   double unit_conversion_factor = 1.0;
 
   DBG (DBG_debug, "pref_set_unit_callback\n");
@@ -1501,6 +739,7 @@ pref_set_unit_callback (GtkWidget * widget, gpointer data)
     unit_conversion_factor = 25.4;
 
   preferences.length_unit = unit_conversion_factor;
+  g_simple_action_set_state (action, g_variant_new_string (unit));
 
   gsg_refresh_dialog (dialog);
   if (scan_win.preview)
@@ -1511,11 +750,11 @@ pref_set_unit_callback (GtkWidget * widget, gpointer data)
 }
 
 static void
-update_int_callback (GtkWidget * widget, gpointer data)
+update_int_callback (GtkCheckButton *button, gpointer data)
 {
   int *valuep = data;
 
-  *valuep = (gtk_widget_get_sensitive ( widget) != 0);
+  *valuep = gtk_check_button_get_active (button);
 }
 
 static void
@@ -1526,7 +765,7 @@ update_double_callback (GtkWidget * widget, gpointer data)
   char *end;
   double v;
 
-  start = gtk_entry_get_text (GTK_ENTRY (widget));
+  start = gtk_editable_get_text (GTK_EDITABLE (widget));
   if (!start)
     return;
 
@@ -1538,7 +777,7 @@ update_double_callback (GtkWidget * widget, gpointer data)
 static void
 preview_options_ok_callback (GtkWidget * widget, gpointer data)
 {
-  GtkWidget *dialog = data;
+  GtkWindow *dialog = data;
   char buf[1024];
 
   DBG (DBG_debug, "preview_options_ok_callback\n");
@@ -1554,7 +793,7 @@ preview_options_ok_callback (GtkWidget * widget, gpointer data)
     }
 
 
-  gtk_widget_destroy (dialog);
+  gtk_window_destroy (dialog);
   pref_xscanimage_save ();
 
 
@@ -1568,97 +807,87 @@ preview_options_ok_callback (GtkWidget * widget, gpointer data)
 static void
 preview_options_cancel_callback (GtkWidget * widget, gpointer data)
 {
-  GtkWidget *dialog = data;
+  GtkWindow *dialog = data;
 
-  gtk_widget_destroy (dialog);
+  gtk_window_destroy (dialog);
 }
 
 static void
-preview_options_dialog (GtkWidget * widget, gpointer data)
+preview_options_dialog (GSimpleAction *action, GVariant *parameter, gpointer data)
 {
-  GtkWidget *dialog, *vbox, *hbox, *button, *label, *text;
+  GtkWidget *dialog, *vbox, *hbox, *button, *label, *text, *actions;
   char buf[64];
 
   DBG (DBG_debug, "preview_options_dialog\n");
-  dialog = gtk_dialog_new ();
-  sprintf (buf, "%s %s", _("preview options"), prog_name);
+  dialog = gtk_window_new ();
+  g_snprintf (buf, sizeof (buf), "%s %s", _("preview options"), prog_name);
   gtk_window_set_title (GTK_WINDOW (dialog), buf);
+  gtk_window_set_transient_for (GTK_WINDOW (dialog),
+                                GTK_WINDOW (scan_win.shell));
+  gtk_window_set_modal (GTK_WINDOW (dialog), TRUE);
 
-  vbox = gtk_dialog_get_content_area(GTK_DIALOG (dialog));
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_margin_top (vbox, 6);
+  gtk_widget_set_margin_bottom (vbox, 6);
+  gtk_widget_set_margin_start (vbox, 6);
+  gtk_widget_set_margin_end (vbox, 6);
+  gtk_window_set_child (GTK_WINDOW (dialog), vbox);
 
   /* preserve preview image: */
 
   hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
   gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-  gtk_box_pack_start (GTK_BOX (vbox), hbox, TRUE, TRUE, 2);
+  gtk_box_append (GTK_BOX (vbox), hbox);
   button = gtk_check_button_new_with_label ("Preserve preview image");
   g_signal_connect (G_OBJECT (button), "toggled",
 		      G_CALLBACK (update_int_callback),
 		      &preferences.preserve_preview);
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button),
+  gtk_check_button_set_active (GTK_CHECK_BUTTON (button),
 			       preferences.preserve_preview);
-  gtk_box_pack_start (GTK_BOX (hbox), button, TRUE, TRUE, 2);
-
-  gtk_widget_show (button);
-  gtk_widget_show (hbox);
-
-  /* private colormap: */
-
-  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
-  gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-  gtk_box_pack_start (GTK_BOX (vbox), hbox, TRUE, TRUE, 2);
-  button = gtk_check_button_new_with_label (_("Use private colormap"));
-  g_signal_connect (G_OBJECT (button), "toggled",
-		      G_CALLBACK (update_int_callback),
-		      &preferences.preview_own_cmap);
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button),
-			       preferences.preview_own_cmap);
-  gtk_box_pack_start (GTK_BOX (hbox), button, TRUE, TRUE, 2);
-
-  gtk_widget_show (button);
-  gtk_widget_show (hbox);
+  gtk_box_append (GTK_BOX (hbox), button);
 
   /* gamma correction value: */
 
   hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
   gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-  gtk_box_pack_start (GTK_BOX (vbox), hbox, TRUE, TRUE, 2);
-  gtk_widget_show (hbox);
+  gtk_box_append (GTK_BOX (vbox), hbox);
 
   label = gtk_label_new (_("Gamma correction value"));
-  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 2);
-  gtk_widget_show (label);
+  gtk_box_append (GTK_BOX (hbox), label);
 
-  sprintf (buf, "%g", preferences.preview_gamma);
+  g_snprintf (buf, sizeof (buf), "%g", preferences.preview_gamma);
   text = gtk_entry_new ();
-  gtk_entry_set_text (GTK_ENTRY (text), buf);
-  gtk_box_pack_start (GTK_BOX (hbox), text, TRUE, TRUE, 2);
+  gtk_editable_set_text (GTK_EDITABLE (text), buf);
+  gtk_widget_set_hexpand (text, TRUE);
+  gtk_widget_set_halign (text, GTK_ALIGN_FILL);
+  gtk_box_append (GTK_BOX (hbox), text);
   g_signal_connect (G_OBJECT (text), "changed",
 		      G_CALLBACK (update_double_callback),
 		      &preferences.preview_gamma);
-  gtk_widget_show (text);
 
   /* fill in action area: */
-  button = gtk_dialog_add_button (GTK_DIALOG (dialog), _("OK"), GTK_RESPONSE_OK);
-  gtk_widget_set_can_default (button, TRUE);
+  actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_halign (actions, GTK_ALIGN_END);
+  gtk_box_append (GTK_BOX (vbox), actions);
+
+  button = gtk_button_new_with_label (_("OK"));
   g_signal_connect (G_OBJECT (button), "clicked",
 		      G_CALLBACK (preview_options_ok_callback), dialog);
+  gtk_box_append (GTK_BOX (actions), button);
+  gtk_window_set_default_widget (GTK_WINDOW (dialog), button);
 
-  gtk_widget_grab_default (button);
-  gtk_widget_show (button);
-
-  button = gtk_dialog_add_button (GTK_DIALOG (dialog), _("Cancel"), GTK_RESPONSE_CANCEL);
+  button = gtk_button_new_with_label (_("Cancel"));
   g_signal_connect (G_OBJECT (button), "clicked",
 		      G_CALLBACK (preview_options_cancel_callback),
 		      dialog);
-  gtk_widget_show (button);
+  gtk_box_append (GTK_BOX (actions), button);
 
-  gtk_widget_show (dialog);
+  gtk_window_present (GTK_WINDOW (dialog));
   DBG (DBG_debug, "preview_options_dialog: finished\n");
 }
 
 static void
-pref_device_save (GtkWidget * widget, gpointer data)
+pref_device_save (GSimpleAction *action, GVariant *parameter, gpointer data)
 {
   char filename[PATH_MAX];
   int fd;
@@ -1702,137 +931,132 @@ pref_device_restore (void)
 }
 
 static void
-pref_toggle_advanced (GtkWidget * widget, gpointer data)
+pref_device_restore_action (GSimpleAction *action, GVariant *parameter,
+                            gpointer data)
 {
-  preferences.advanced = gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM (widget));
+  pref_device_restore ();
+}
+
+static void
+pref_toggle_advanced (GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+  gboolean value = !g_variant_get_boolean (g_action_get_state (G_ACTION (action)));
+
+  g_simple_action_set_state (action, g_variant_new_boolean (value));
+  preferences.advanced = value;
   gsg_set_advanced (dialog, preferences.advanced);
   pref_xscanimage_save ();
 }
 
 static void
-pref_toggle_tooltips (GtkWidget * widget, gpointer data)
+pref_toggle_tooltips (GSimpleAction *action, GVariant *parameter, gpointer data)
 {
-  preferences.tooltips_enabled = gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM (widget));
+  gboolean value = !g_variant_get_boolean (g_action_get_state (G_ACTION (action)));
+
+  g_simple_action_set_state (action, g_variant_new_boolean (value));
+  preferences.tooltips_enabled = value;
   gsg_set_tooltips (preferences.tooltips_enabled);
   pref_xscanimage_save ();
 }
 
 static void
-pref_toggle_twocolumn (GtkWidget * widget, gpointer data)
+pref_toggle_twocolumn (GSimpleAction *action, GVariant *parameter, gpointer data)
 {
-  preferences.twocolumn_enabled = gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM (widget));
+  gboolean value = !g_variant_get_boolean (g_action_get_state (G_ACTION (action)));
+
+  g_simple_action_set_state (action, g_variant_new_boolean (value));
+  preferences.twocolumn_enabled = value;
   gsg_set_twocolumn (dialog, preferences.twocolumn_enabled);
   pref_xscanimage_save ();
 }
 
-static GtkWidget *
+/* Build a GMenu item carrying a real target value.  GTK only paints a
+   check mark or an indicator dot when the item has a target of the right
+   type, so every stateful action needs one.  */
+static void
+menu_append_action_item (GMenu *menu, const char *label, const char *action,
+                         GVariant *target)
+{
+  GMenuItem *item = g_menu_item_new (label, action);
+
+  if (target)
+    g_menu_item_set_attribute_value (item, "target", target);
+  g_menu_append_item (menu, item);
+  g_object_unref (item);
+}
+
+/* The length unit preference expressed as an action state.  */
+static const char *
+xscanimage_unit_string (void)
+{
+  double unit = preferences.length_unit;
+
+  if ((unit > 9.9) && (unit < 10.1))
+    return "cm";
+  if ((unit > 25.3) && (unit < 25.5))
+    return "in";
+  return "mm";
+}
+
+static GMenu *
 pref_build_menu (void)
 {
-  GtkWidget *menu, *item, *submenu;
-  GtkWidget *unit_mm, *unit_cm, *unit_in;
-  GSList *units_group = NULL;
-  double unit;
+  GMenu *menu, *units;
 
   DBG (DBG_debug, "pref_build_menu\n");
-  menu = gtk_menu_new ();
+  menu = g_menu_new ();
 
-  /* advanced user option: */
-  item = gtk_check_menu_item_new_with_label (_("Show advanced options"));
-  gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (item),
-				 preferences.advanced);
-  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
-  gtk_widget_show (item);
-  g_signal_connect (G_OBJECT (item), "toggled",
-		      G_CALLBACK (pref_toggle_advanced), 0);
+  /* Boolean toggles: the target TRUE makes GTK render them as check
+     items; the state of the action decides whether they are ticked.  */
+  menu_append_action_item (menu, _("Show advanced options"), "win.advanced",
+                           g_variant_new_boolean (TRUE));
+  menu_append_action_item (menu, _("Show tooltips"), "win.tooltips",
+                           g_variant_new_boolean (TRUE));
+  menu_append_action_item (menu, _("Show two column display"), "win.twocolumn",
+                           g_variant_new_boolean (TRUE));
 
-  /* tooltips submenu: */
-
-  item = gtk_check_menu_item_new_with_label (_("Show tooltips"));
-  gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (item),
-				 preferences.tooltips_enabled);
-  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
-  gtk_widget_show (item);
-  g_signal_connect (G_OBJECT (item), "toggled",
-		      G_CALLBACK (pref_toggle_tooltips), 0);
-
-  /* two column submenu: */
-
-  item = gtk_check_menu_item_new_with_label (_("Show two column display"));
-  gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (item),
-				 preferences.twocolumn_enabled);
-  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
-  gtk_widget_show (item);
-  g_signal_connect (G_OBJECT (item), "toggled",
-		      G_CALLBACK (pref_toggle_twocolumn), 0);
-
-  /* length unit submenu: */
-
-  item = gtk_menu_item_new_with_label (_("Length unit"));
-  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
-  gtk_widget_show (item);
-
-  submenu = gtk_menu_new ();
-
-  unit_mm = gtk_radio_menu_item_new_with_label (units_group, _("millimeters"));
-  units_group = gtk_radio_menu_item_get_group (GTK_RADIO_MENU_ITEM (unit_mm));
-  gtk_menu_shell_append (GTK_MENU_SHELL (submenu), unit_mm);
-  gtk_widget_show (unit_mm);
-
-  unit_cm = gtk_radio_menu_item_new_with_label (units_group, _("centimeters"));
-  units_group = gtk_radio_menu_item_get_group (GTK_RADIO_MENU_ITEM (unit_cm));
-  gtk_menu_shell_append (GTK_MENU_SHELL (submenu), unit_cm);
-  gtk_widget_show (unit_cm);
-
-  unit_in = gtk_radio_menu_item_new_with_label (units_group, _("inches"));
-  gtk_menu_shell_append (GTK_MENU_SHELL (submenu), unit_in);
-  gtk_widget_show (unit_in);
-
-  unit = preferences.length_unit;
-  if ((unit > 9.9) && (unit < 10.1))
-    gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (unit_cm), TRUE);
-  else if ((unit > 25.3) && (unit < 25.5))
-    gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (unit_in), TRUE);
-  else
-    {
-      gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (unit_mm), TRUE);
-      preferences.length_unit = 1.0;
-    }
-  g_signal_connect (G_OBJECT (unit_mm), "toggled",
-		      G_CALLBACK (pref_set_unit_callback), "mm");
-  g_signal_connect (G_OBJECT (unit_cm), "toggled",
-		      G_CALLBACK (pref_set_unit_callback), "cm");
-  g_signal_connect (G_OBJECT (unit_in), "toggled",
-		      G_CALLBACK (pref_set_unit_callback), "in");
-
-  gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), submenu);
+  /* length unit submenu: a string-valued stateful action gives radio
+     items, one dot for the entry matching the current state.  */
+  units = g_menu_new ();
+  menu_append_action_item (units, _("millimeters"), "win.unit",
+                           g_variant_new_string ("mm"));
+  menu_append_action_item (units, _("centimeters"), "win.unit",
+                           g_variant_new_string ("cm"));
+  menu_append_action_item (units, _("inches"), "win.unit",
+                           g_variant_new_string ("in"));
+  g_menu_append_submenu (menu, _("Length unit"), G_MENU_MODEL (units));
+  g_object_unref (units);
 
   /* preview options: */
+  menu_append_action_item (menu, _("Preview options..."), "win.preview-options", NULL);
 
-  item = gtk_menu_item_new_with_label (_("Preview options..."));
-  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
-  g_signal_connect (G_OBJECT (item), "activate",
-		      G_CALLBACK (preview_options_dialog), 0);
-  gtk_widget_show (item);
+  /* GTK 4's GtkPopoverMenu draws no separators and renders an unlabelled
+     section as an empty clickable row, so group the device entries into a
+     labelled section instead.  */
+  {
+    GMenu *section = g_menu_new ();
 
-  /* insert separator: */
-  item = gtk_menu_item_new ();
-  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
-  gtk_widget_show (item);
-
-  item = gtk_menu_item_new_with_label (_("Save device settings"));
-  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
-  g_signal_connect (G_OBJECT (item), "activate",
-		      G_CALLBACK (pref_device_save), 0);
-  gtk_widget_show (item);
-
-  item = gtk_menu_item_new_with_label (_("Restore device settings"));
-  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
-  g_signal_connect (G_OBJECT (item), "activate",
-		      G_CALLBACK (pref_device_restore), 0);
-  gtk_widget_show (item);
+    menu_append_action_item (section, _("Save device settings"), "win.device-save", NULL);
+    menu_append_action_item (section, _("Restore device settings"), "win.device-restore", NULL);
+    g_menu_append_section (menu, _("Device settings"), G_MENU_MODEL (section));
+    g_object_unref (section);
+  }
 
   DBG (DBG_debug, "pref_build_menu: finished\n");
   return menu;
+}
+
+static void
+browse_filename_done (const char *filename, void *arg)
+{
+  if (!filename)
+    return;
+
+  gtk_editable_set_text (GTK_EDITABLE (scan_win.filename_entry), filename);
+
+  if (preferences.filename)
+    free ((void *) preferences.filename);
+  preferences.filename = strdup (filename);
 }
 
 static void
@@ -1843,17 +1067,13 @@ browse_filename_callback (GtkWidget * widget, gpointer data)
   DBG (DBG_debug, "browse_filename_callback\n");
   if (preferences.filename)
     {
-      strncpy (filename, preferences.filename, sizeof (filename));
-      filename[sizeof (filename) - 1] = '\0';
+      g_strlcpy (filename, preferences.filename, sizeof (filename));
     }
   else
-    strcpy (filename, OUTFILENAME);
-  gsg_get_filename ("Output Filename", filename, sizeof (filename), filename);
-  gtk_entry_set_text (GTK_ENTRY (scan_win.filename_entry), filename);
+    g_strlcpy (filename, OUTFILENAME, sizeof (filename));
 
-  if (preferences.filename)
-    free ((void *) preferences.filename);
-  preferences.filename = strdup (filename);
+  gsg_get_filename (GTK_WINDOW (scan_win.shell), "Output Filename",
+                    filename, browse_filename_done, NULL);
   DBG (DBG_debug, "browse_filename_callback: finished\n");
 }
 
@@ -1862,7 +1082,88 @@ filename_changed_callback (GtkWidget * widget, gpointer data)
 {
   if (preferences.filename)
     free ((void *) preferences.filename);
-  preferences.filename = strdup (gtk_entry_get_text (GTK_ENTRY (widget)));
+  preferences.filename = strdup (gtk_editable_get_text (GTK_EDITABLE (widget)));
+}
+
+/* Build the window-scoped action group ("win" prefix) shared by the menu
+   model and the menu item targets.  */
+static GActionGroup *
+build_win_actions (void)
+{
+  GSimpleActionGroup *group;
+  GSimpleAction *action;
+
+  group = g_simple_action_group_new ();
+
+  action = g_simple_action_new ("quit", NULL);
+  g_signal_connect (action, "activate", G_CALLBACK (files_exit_callback), NULL);
+  g_action_map_add_action (G_ACTION_MAP (group), G_ACTION (action));
+  g_object_unref (action);
+
+  action = g_simple_action_new_stateful ("advanced", G_VARIANT_TYPE_BOOLEAN,
+                                         g_variant_new_boolean (preferences.advanced));
+  g_signal_connect (action, "activate", G_CALLBACK (pref_toggle_advanced), NULL);
+  g_action_map_add_action (G_ACTION_MAP (group), G_ACTION (action));
+  g_object_unref (action);
+
+  action = g_simple_action_new_stateful ("tooltips", G_VARIANT_TYPE_BOOLEAN,
+                                         g_variant_new_boolean (preferences.tooltips_enabled));
+  g_signal_connect (action, "activate", G_CALLBACK (pref_toggle_tooltips), NULL);
+  g_action_map_add_action (G_ACTION_MAP (group), G_ACTION (action));
+  g_object_unref (action);
+
+  action = g_simple_action_new_stateful ("twocolumn", G_VARIANT_TYPE_BOOLEAN,
+                                         g_variant_new_boolean (preferences.twocolumn_enabled));
+  g_signal_connect (action, "activate", G_CALLBACK (pref_toggle_twocolumn), NULL);
+  g_action_map_add_action (G_ACTION_MAP (group), G_ACTION (action));
+  g_object_unref (action);
+
+  action = g_simple_action_new_stateful ("unit", G_VARIANT_TYPE_STRING,
+                                         g_variant_new_string (xscanimage_unit_string ()));
+  g_signal_connect (action, "activate", G_CALLBACK (pref_set_unit_callback), NULL);
+  g_action_map_add_action (G_ACTION_MAP (group), G_ACTION (action));
+  g_object_unref (action);
+
+  action = g_simple_action_new ("preview-options", NULL);
+  g_signal_connect (action, "activate", G_CALLBACK (preview_options_dialog), NULL);
+  g_action_map_add_action (G_ACTION_MAP (group), G_ACTION (action));
+  g_object_unref (action);
+
+  action = g_simple_action_new ("device-save", NULL);
+  g_signal_connect (action, "activate", G_CALLBACK (pref_device_save), NULL);
+  g_action_map_add_action (G_ACTION_MAP (group), G_ACTION (action));
+  g_object_unref (action);
+
+  action = g_simple_action_new ("device-restore", NULL);
+  g_signal_connect (action, "activate", G_CALLBACK (pref_device_restore_action), NULL);
+  g_action_map_add_action (G_ACTION_MAP (group), G_ACTION (action));
+  g_object_unref (action);
+
+  return G_ACTION_GROUP (group);
+}
+
+/* Build the menubar model: File and Preferences.  */
+static GMenuModel *
+build_menubar_model (void)
+{
+  GMenu *top, *file;
+  GMenu *prefs;
+  GMenuItem *item;
+
+  top = g_menu_new ();
+
+  file = g_menu_new ();
+  menu_append_action_item (file, _("Exit"), "win.quit", NULL);
+  g_menu_append_submenu (top, _("File"), G_MENU_MODEL (file));
+  g_object_unref (file);
+
+  prefs = pref_build_menu ();
+  item = g_menu_item_new_submenu (_("Preferences"), G_MENU_MODEL (prefs));
+  g_menu_append_item (top, item);
+  g_object_unref (item);
+  g_object_unref (prefs);
+
+  return G_MENU_MODEL (top);
 }
 
 /* Create the main dialog box.  */
@@ -1870,8 +1171,9 @@ static void
 device_dialog (void)
 {
   GtkWidget *vbox, *hbox, *button, *frame, *scrolled_window, *dialog_window,
-    *label, *text;
-  GtkWidget *menubar_item;
+    *label, *text, *actions;
+  GActionGroup *group;
+  GMenuModel *model;
   const gchar *devname;
 
   DBG (DBG_debug, "device_dialog\n");
@@ -1880,87 +1182,73 @@ device_dialog (void)
 
   devname = devlist[seldev]->name;
 
-  /* create the dialog box */
-  scan_win.shell = gtk_dialog_new ();
+  /* create the main window */
+  scan_win.shell = gtk_window_new ();
   gtk_window_set_title (GTK_WINDOW (scan_win.shell), (char *) devname);
   gtk_window_set_resizable (GTK_WINDOW (scan_win.shell), TRUE);
   gtk_window_set_default_size (GTK_WINDOW (scan_win.shell), 400, 400);
-  g_signal_connect (G_OBJECT (scan_win.shell), "delete_event",
+  g_signal_connect (G_OBJECT (scan_win.shell), "close-request",
 		      G_CALLBACK (scan_win_delete), NULL);
 
   /* create the main vbox */
-  vbox = gtk_dialog_get_content_area(GTK_DIALOG (scan_win.shell));
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+  gtk_window_set_child (GTK_WINDOW (scan_win.shell), vbox);
 
-  /* create the menubar */
-  scan_win.menubar = gtk_menu_bar_new ();
-  gtk_box_pack_start (GTK_BOX (vbox), scan_win.menubar, FALSE, FALSE, 0);
+  /* install the window actions and the menubar */
+  group = build_win_actions ();
+  gtk_widget_insert_action_group (scan_win.shell, "win", group);
+  g_object_unref (group);
 
-  /* "Files" submenu: */
-  menubar_item = gtk_menu_item_new_with_label (_("File"));
-  gtk_container_add (GTK_CONTAINER (scan_win.menubar), menubar_item);
-  gtk_menu_item_set_submenu (GTK_MENU_ITEM (menubar_item),
-			     files_build_menu ());
-  gtk_widget_show (menubar_item);
+  model = build_menubar_model ();
+  scan_win.menubar = gtk_popover_menu_bar_new_from_model (model);
+  g_object_unref (model);
+  gtk_box_append (GTK_BOX (vbox), scan_win.menubar);
 
-  /* "Preferences" submenu: */
-  menubar_item = gtk_menu_item_new_with_label (_("Preferences"));
-  gtk_container_add (GTK_CONTAINER (scan_win.menubar), menubar_item);
-  gtk_menu_item_set_submenu (GTK_MENU_ITEM (menubar_item),
-			     pref_build_menu ());
-  gtk_widget_show (menubar_item);
+  /* provide an output filename box: */
+  frame = gtk_frame_new (_("Output"));
+  gtk_widget_set_margin_top (frame, 4);
+  gtk_widget_set_margin_bottom (frame, 4);
+  gtk_widget_set_margin_start (frame, 4);
+  gtk_widget_set_margin_end (frame, 4);
+  gtk_box_append (GTK_BOX (vbox), frame);
 
-  gtk_widget_show (scan_win.menubar);
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
+  gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
+  gtk_widget_set_margin_top (hbox, 2);
+  gtk_widget_set_margin_bottom (hbox, 2);
+  gtk_widget_set_margin_start (hbox, 2);
+  gtk_widget_set_margin_end (hbox, 2);
+  gtk_frame_set_child (GTK_FRAME (frame), hbox);
 
-  /* if we're running in standalone mode, provide a output filename box: */
-  if (scan_win.mode == STANDALONE)
-    {
-      frame = gtk_frame_new (_("Output"));
-      gtk_container_set_border_width (GTK_CONTAINER (frame), 4);
-      gtk_frame_set_shadow_type (GTK_FRAME (frame), GTK_SHADOW_ETCHED_IN);
-      gtk_box_pack_start (GTK_BOX (vbox), frame, FALSE, FALSE, 0);
+  label = gtk_label_new (_("Filename"));
+  gtk_box_append (GTK_BOX (hbox), label);
 
-      hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
-      gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-      gtk_container_set_border_width (GTK_CONTAINER (hbox), 2);
-      gtk_container_add (GTK_CONTAINER (frame), hbox);
+  text = gtk_entry_new ();
+  gtk_editable_set_text (GTK_EDITABLE (text), (char *) preferences.filename);
+  gtk_widget_set_hexpand (text, TRUE);
+  gtk_widget_set_halign (text, GTK_ALIGN_FILL);
+  gtk_box_append (GTK_BOX (hbox), text);
+  g_signal_connect (G_OBJECT (text), "changed",
+		     G_CALLBACK (filename_changed_callback), 0);
 
-      label = gtk_label_new (_("Filename"));
-      gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 2);
+  scan_win.filename_entry = text;
 
-      text = gtk_entry_new ();
-      gtk_entry_set_text (GTK_ENTRY (text), (char *) preferences.filename);
-      gtk_box_pack_start (GTK_BOX (hbox), text, TRUE, TRUE, 2);
-      g_signal_connect (G_OBJECT (text), "changed",
-			 G_CALLBACK (filename_changed_callback), 0);
-
-      scan_win.filename_entry = text;
-
-      button = gtk_button_new_with_label (_("Browse"));
-      gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 2);
-      g_signal_connect (G_OBJECT (button), "clicked",
-			 G_CALLBACK (browse_filename_callback), 0);
-
-      gtk_widget_show (button);
-      gtk_widget_show (label);
-      gtk_widget_show (text);
-      gtk_widget_show (hbox);
-      gtk_widget_show (frame);
-    }
+  button = gtk_button_new_with_label (_("Browse"));
+  gtk_box_append (GTK_BOX (hbox), button);
+  g_signal_connect (G_OBJECT (button), "clicked",
+		     G_CALLBACK (browse_filename_callback), 0);
 
   /* create  a subwindow so the dialog keeps its position on rebuilds: */
-  scrolled_window = gtk_scrolled_window_new (NULL, NULL);
+  scrolled_window = gtk_scrolled_window_new ();
   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scrolled_window),
 				  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-  gtk_scrolled_window_set_placement (GTK_SCROLLED_WINDOW (scrolled_window),
-				     GTK_CORNER_TOP_RIGHT);
   dialog_window = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_box_set_homogeneous (GTK_BOX (dialog_window), FALSE);
-  gtk_container_add (GTK_CONTAINER
-					 (scrolled_window), dialog_window);
+  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scrolled_window),
+                                 dialog_window);
 
-  gtk_box_pack_start (GTK_BOX (vbox), scrolled_window, TRUE, TRUE, 0);
-  gtk_widget_show (scrolled_window);
-  gtk_widget_show (dialog_window);
+  gtk_box_append (GTK_BOX (vbox), scrolled_window);
+  gtk_widget_set_vexpand (scrolled_window, TRUE);
 
   dialog = gsg_create_dialog (dialog_window, devname,
 			      update_preview, 0, update_param, 0);
@@ -1970,160 +1258,192 @@ device_dialog (void)
   /* The info row */
   hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 3);
   gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-  gtk_container_set_border_width (GTK_CONTAINER (hbox), 3);
-  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
-  gtk_widget_show (hbox);
+  gtk_widget_set_margin_top (hbox, 3);
+  gtk_widget_set_margin_bottom (hbox, 3);
+  gtk_widget_set_margin_start (hbox, 3);
+  gtk_widget_set_margin_end (hbox, 3);
+  gtk_box_append (GTK_BOX (vbox), hbox);
 
   frame = gtk_frame_new (NULL);
-  gtk_frame_set_shadow_type (GTK_FRAME (frame), GTK_SHADOW_IN);
-  gtk_box_pack_start (GTK_BOX (hbox), frame, FALSE, FALSE, 0);
-  gtk_widget_show (frame);
+  gtk_box_append (GTK_BOX (hbox), frame);
 
   hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
   gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-  gtk_container_set_border_width (GTK_CONTAINER (hbox), 2);
-  gtk_container_add (GTK_CONTAINER (frame), hbox);
-  gtk_widget_show (hbox);
+  gtk_widget_set_margin_top (hbox, 2);
+  gtk_widget_set_margin_bottom (hbox, 2);
+  gtk_widget_set_margin_start (hbox, 2);
+  gtk_widget_set_margin_end (hbox, 2);
+  gtk_frame_set_child (GTK_FRAME (frame), hbox);
 
   scan_win.info_label = gtk_label_new (_("0x0: 0KB"));
-  gtk_box_pack_start (GTK_BOX (hbox), scan_win.info_label, FALSE, FALSE, 0);
-  gtk_widget_show (scan_win.info_label);
+  gtk_box_append (GTK_BOX (hbox), scan_win.info_label);
 
   update_param (dialog, 0);
 
+  /* The action row */
+  actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_halign (actions, GTK_ALIGN_END);
+  gtk_widget_set_margin_top (actions, 4);
+  gtk_widget_set_margin_bottom (actions, 4);
+  gtk_widget_set_margin_start (actions, 4);
+  gtk_widget_set_margin_end (actions, 4);
+  gtk_box_append (GTK_BOX (vbox), actions);
 
   /* The Scan button */
-  scan_win.scan_button = gtk_dialog_add_button (GTK_DIALOG (scan_win.shell), _("Scan"), GTK_RESPONSE_OK);
+  scan_win.scan_button = gtk_button_new_with_label (_("Scan"));
   g_signal_connect (G_OBJECT (scan_win.scan_button), "clicked",
 		     G_CALLBACK (scan_dialog), scan_win.shell);
-  gtk_widget_show (scan_win.scan_button);
+  gtk_widget_set_receives_default (scan_win.scan_button, TRUE);
+  gtk_box_append (GTK_BOX (actions), scan_win.scan_button);
+  gtk_window_set_default_widget (GTK_WINDOW (scan_win.shell),
+                                 scan_win.scan_button);
 
   /* The Preview button */
-  scan_win.preview_button = gtk_dialog_add_button (GTK_DIALOG (scan_win.shell), _("Preview Window"), GTK_RESPONSE_ACCEPT);
+  scan_win.preview_button = gtk_button_new_with_label (_("Preview Window"));
   g_signal_connect (G_OBJECT (scan_win.preview_button), "clicked",
 		     G_CALLBACK (scan_preview), scan_win.shell);
-  gtk_widget_show (scan_win.preview_button);
-
-#if 0
-  /* The Zoom in button */
-  button = gtk_dialog_add_button (GTK_DIALOG (scan_win.shell), "Zoom", GTK_RESPONSE_YES);
-  g_signal_connect (G_OBJECT (button), "clicked",
-		      (GtkSignalFunc) zoom_in_preview, NULL);
-  gtk_widget_show (button);
-
-  /* The Zoom out button */
-  button = gtk_dialog_add_button (GTK_DIALOG (scan_win.shell), "Zoom out", GTK_RESPONSE_APPLY);
-  g_signal_connect (G_OBJECT (button), "clicked",
-		      (GtkSignalFunc) zoom_out_preview, NULL);
-  gtk_widget_show (button);
-#endif
+  gtk_box_append (GTK_BOX (actions), scan_win.preview_button);
 
   pref_device_restore ();	/* restore device-settings */
-  gtk_widget_show (scan_win.shell);
+  gtk_window_present (GTK_WINDOW (scan_win.shell));
   DBG (DBG_debug, "device_dialog: finished\n");
 }
 
 static void
-ok_choose_dialog_callback (void)
+ok_choose_dialog_callback (GtkButton *button, gpointer data)
 {
-  gtk_widget_destroy (choose_device_dialog);
+  gtk_window_destroy (GTK_WINDOW (choose_device_dialog));
+  choose_device_dialog = NULL;
   device_dialog ();
 }
 
-static int
-select_device_callback (GtkWidget * widget, GdkEventButton * event,
-			gpointer data)
+static void
+device_button_pressed (GtkGestureClick *gesture, int n_press,
+                       double x, double y, gpointer data)
 {
-  if (event->type == GDK_2BUTTON_PRESS && event->button == 1)
-    ok_choose_dialog_callback ();
-  return 0;
+  if (n_press == 2)
+    ok_choose_dialog_callback (NULL, NULL);
 }
 
 static void
-group_change_callback (GtkToggleButton* button,
+choose_device_cancel_clicked (GtkButton *button, gpointer data)
+{
+  quit_xscanimage ();
+}
+
+static gboolean
+choose_device_close_request (GtkWindow *window, gpointer data)
+{
+  choose_device_cancel_clicked (NULL, NULL);
+  return TRUE;
+}
+
+static void
+group_change_callback (GtkCheckButton *button,
                        gpointer data)
 {
-  if (gtk_toggle_button_get_active(button))
+  if (gtk_check_button_get_active (button))
     {
-      seldev = (long) data;
+      seldev = GPOINTER_TO_INT (data);
     }
 }
 
 static gint32
 choose_device (void)
 {
-  GtkWidget *main_vbox, *vbox, *button;
+  GtkWidget *main_vbox, *vbox, *button = NULL, *prev = NULL, *actions;
   const SANE_Device *adev;
   gint i;
 
   DBG (DBG_debug, "choose_device\n");
-  choose_device_dialog = gtk_dialog_new ();
+  choose_device_dialog = gtk_window_new ();
   gtk_window_set_title (GTK_WINDOW (choose_device_dialog), _("Select device"));
-  g_signal_connect (G_OBJECT (choose_device_dialog), "delete_event",
-		      G_CALLBACK (files_exit_callback), NULL);
+  g_signal_connect (G_OBJECT (choose_device_dialog), "close-request",
+		      G_CALLBACK (choose_device_close_request), NULL);
 
-  main_vbox = gtk_dialog_get_content_area(GTK_DIALOG (choose_device_dialog));
+  main_vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_margin_top (main_vbox, 6);
+  gtk_widget_set_margin_bottom (main_vbox, 6);
+  gtk_widget_set_margin_start (main_vbox, 6);
+  gtk_widget_set_margin_end (main_vbox, 6);
+  gtk_window_set_child (GTK_WINDOW (choose_device_dialog), main_vbox);
 
   /* The list of drivers */
   vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 5);
   gtk_box_set_homogeneous (GTK_BOX (vbox), FALSE);
-  gtk_container_set_border_width (GTK_CONTAINER (vbox), 3);
-  gtk_box_pack_start (GTK_BOX (main_vbox), vbox, TRUE, TRUE, 0);
-  gtk_widget_show (vbox);
+  gtk_widget_set_margin_top (vbox, 3);
+  gtk_widget_set_margin_bottom (vbox, 3);
+  gtk_widget_set_margin_start (vbox, 3);
+  gtk_widget_set_margin_end (vbox, 3);
+  gtk_box_append (GTK_BOX (main_vbox), vbox);
+  gtk_widget_set_vexpand (vbox, TRUE);
 
   /* The radio buttons */
-  button = NULL;
   for (i = 0; i < ndevs; i++)
     {
+      GtkGesture *click;
+
       adev = devlist[i];
 
-      if (button == NULL)
-        {
-          button = gtk_radio_button_new_with_label (NULL, (char *) adev->name);
-        }
-      else
-         button = gtk_radio_button_new_with_label_from_widget( GTK_RADIO_BUTTON(button), adev->name );
-      g_signal_connect (G_OBJECT (button), "button_press_event",
-			  G_CALLBACK (select_device_callback),
-			  (void *) (long) i);
+      button = gtk_check_button_new_with_label ((char *) adev->name);
+      if (prev)
+        gtk_check_button_set_group (GTK_CHECK_BUTTON (button),
+                                    GTK_CHECK_BUTTON (prev));
+      prev = button;
+
+      click = gtk_gesture_click_new ();
+      gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (click),
+                                     GDK_BUTTON_PRIMARY);
+      g_signal_connect (click, "pressed",
+                        G_CALLBACK (device_button_pressed), GINT_TO_POINTER (i));
+      gtk_widget_add_controller (button, GTK_EVENT_CONTROLLER (click));
+
       g_signal_connect (G_OBJECT (button), "toggled",
                           G_CALLBACK (group_change_callback),
-                          (void *) (long) i);
-      gtk_box_pack_start (GTK_BOX (vbox), button, TRUE, TRUE, 0);
-      gtk_widget_show (button);
+                          GINT_TO_POINTER (i));
+      gtk_box_append (GTK_BOX (vbox), button);
       if (i == defdev)
-	gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button), TRUE);
+	gtk_check_button_set_active (GTK_CHECK_BUTTON (button), TRUE);
+      else if (i == seldev)
+	gtk_check_button_set_active (GTK_CHECK_BUTTON (button), TRUE);
     }
 
+  if (button == NULL)
+    {
+      gsg_error (_("No scanners were identified."));
+      quit_xscanimage ();
+      return 0;
+    }
+
+  /* action row */
+  actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_halign (actions, GTK_ALIGN_END);
+  gtk_box_append (GTK_BOX (main_vbox), actions);
+
   /* The OK button */
-  button =  	gtk_dialog_add_button (GTK_DIALOG (choose_device_dialog), _("OK"), GTK_RESPONSE_OK);
-  gtk_widget_set_can_default (button, TRUE);
+  button = gtk_button_new_with_label (_("OK"));
   g_signal_connect (G_OBJECT (button), "clicked",
 		      G_CALLBACK (ok_choose_dialog_callback), NULL);
-
-  gtk_widget_grab_default (button);
-  gtk_widget_show (button);
+  gtk_box_append (GTK_BOX (actions), button);
+  gtk_window_set_default_widget (GTK_WINDOW (choose_device_dialog), button);
 
   /* The Cancel button */
-  button =  	gtk_dialog_add_button (GTK_DIALOG (choose_device_dialog), _("Cancel"), GTK_RESPONSE_OK);
+  button = gtk_button_new_with_label (_("Cancel"));
   g_signal_connect (G_OBJECT (button), "clicked",
-		      G_CALLBACK (files_exit_callback), NULL);
-  gtk_widget_show (button);
+		      G_CALLBACK (choose_device_cancel_clicked), NULL);
+  gtk_box_append (GTK_BOX (actions), button);
 
-  gtk_widget_show (choose_device_dialog);
+  gtk_window_present (GTK_WINDOW (choose_device_dialog));
   DBG (DBG_debug, "choose_device: finished\n");
   return 0;
 }
-
-
-
 
 static gboolean on_scan_finished(gpointer data) {
     ScanUI *ui = (ScanUI *)data;
     char *defdevname;
 
     gtk_spinner_stop(GTK_SPINNER(ui->spinner));
-    gtk_widget_destroy(ui->dialog);
+    gtk_window_destroy (GTK_WINDOW (ui->dialog));
     g_free(ui);
 
     if ((defdevname = getenv ("SANE_DEFAULT_DEVICE")) != NULL)
@@ -2204,27 +1524,32 @@ static gpointer scan_thread_func(gpointer data) {
     return NULL;
 }
 
-void show_scan_progress_and_start() {
-    ScanUI *ui = g_new0(ScanUI, 1);
+void show_scan_progress_and_start (void)
+{
+    ScanUI *ui = g_new0 (ScanUI, 1);
+    GtkWidget *vbox, *label;
 
-    ui->dialog = gtk_dialog_new();
-    gtk_window_set_title(GTK_WINDOW(ui->dialog), "Search for scanners ...");
-    gtk_window_set_modal(GTK_WINDOW(ui->dialog), TRUE);
+    ui->dialog = gtk_window_new ();
+    gtk_window_set_title (GTK_WINDOW (ui->dialog), _("Search for scanners ..."));
+    gtk_window_set_modal (GTK_WINDOW (ui->dialog), TRUE);
 
-    GtkWidget *content_area = gtk_dialog_get_content_area(GTK_DIALOG(ui->dialog));
+    vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 5);
+    gtk_widget_set_margin_top (vbox, 5);
+    gtk_widget_set_margin_bottom (vbox, 5);
+    gtk_widget_set_margin_start (vbox, 5);
+    gtk_widget_set_margin_end (vbox, 5);
+    gtk_window_set_child (GTK_WINDOW (ui->dialog), vbox);
 
-    GtkWidget *label = gtk_label_new(_("Search for devices in progress..."));
-    gtk_box_pack_start(GTK_BOX(content_area), label, FALSE, FALSE, 5);
+    label = gtk_label_new (_("Search for devices in progress..."));
+    gtk_box_append (GTK_BOX (vbox), label);
 
-    ui->spinner = gtk_spinner_new();
-    gtk_box_pack_start(GTK_BOX(content_area), ui->spinner, FALSE, FALSE, 5);
+    ui->spinner = gtk_spinner_new ();
+    gtk_box_append (GTK_BOX (vbox), ui->spinner);
 
-    gtk_widget_show_all(ui->dialog);
-    gtk_spinner_start(GTK_SPINNER(ui->spinner));
+    gtk_window_present (GTK_WINDOW (ui->dialog));
+    gtk_spinner_start (GTK_SPINNER (ui->spinner));
 
-    gtk_spinner_start(GTK_SPINNER(ui->spinner));
-
-    g_thread_new("scan_thread", scan_thread_func, ui);
+    g_thread_new ("scan_thread", scan_thread_func, ui);
 }
 
 static void
@@ -2242,32 +1567,12 @@ Easy) devices.\n\
 static void
 init (int argc, char **argv)
 {
-  //char filename[PATH_MAX];
-  //struct stat st;
   SANE_Status status;
 
   DBG_INIT ();
 
   DBG (DBG_debug, "init\n");
-  gtk_init (&argc, &argv);
-/*
-#ifdef HAVE_LIBGIMP_GIMP_H
-  gtk_rc_parse (gimp_gtkrc ());
-
-#endif
-
-  gsg_make_path (sizeof (filename), filename, 0, "sane-style", 0, ".rc");
-  if (stat (filename, &st) >= 0)
-    gtk_rc_parse (filename);
-  else
-    {
-      strncpy (filename, STRINGIFY (PATH_SANE_DATA_DIR) "/sane-style.rc",
-	       sizeof (filename));
-      filename[sizeof (filename) - 1] = '\0';
-      if (stat (filename, &st) >= 0)
-	gtk_rc_parse (filename);
-    }
-*/
+  gtk_init ();
   status = sane_init (0, 0);
   if (status != SANE_STATUS_GOOD)
     {
@@ -2282,14 +1587,10 @@ init (int argc, char **argv)
       static const SANE_Device *device_list[] = { &dev, 0 };
       int ch;
 
-      while ((ch = getopt_long (argc, argv, "ghV", long_options, 0)) != EOF)
+      while ((ch = getopt_long (argc, argv, "hV", long_options, 0)) != EOF)
 	{
 	  switch (ch)
 	    {
-	    case 'g':
-	      printf (_("%s: GIMP support missing.\n"), argv[0]);
-	      exit (0);
-
 	    case 'V':
 	      printf ("xscanimage (%s) %s\n", PACKAGE, VERSION);
 	      exit (0);
@@ -2316,7 +1617,19 @@ init (int argc, char **argv)
 
   if (seldev < 0)
     {
+      /* No device on the command line: enumerate the backends in a
+         worker thread and continue in on_scan_finished().  */
       show_scan_progress_and_start ();
+    }
+  else
+    {
+      /* The device was named explicitly, so there is nothing to search
+         for: open its dialog right away.  */
+      ndevs = 1;
+      defdev = 0;
+      device_dialog ();
+      if (!dialog)
+	quit_xscanimage ();
     }
   DBG (DBG_debug, "init: finished\n");
 }
@@ -2330,8 +1643,11 @@ interface (int argc, char **argv)
   init (argc, argv);
 
   gtk_quit_flag = 1;
-  DBG (DBG_debug, "interface: now running gtk_main ()\n");
-  gtk_main ();
+  main_loop = g_main_loop_new (NULL, FALSE);
+  DBG (DBG_debug, "interface: now running the main loop\n");
+  g_main_loop_run (main_loop);
+  g_main_loop_unref (main_loop);
+  main_loop = NULL;
   sane_exit ();
   DBG (DBG_debug, "interface: finished\n");
 }
@@ -2344,7 +1660,6 @@ main (int argc, char **argv)
   DBG (DBG_error, "xscanimage (version: %s, package: %s) starting\n", VERSION,
        PACKAGE);
   little_endian = calc_little_endian ();
-  scan_win.mode = STANDALONE;
   gtk_quit_flag = 0;
   prog_name = strrchr (argv[0], '/');
   if (prog_name)
@@ -2355,37 +1670,7 @@ main (int argc, char **argv)
   setlocale(LC_ALL, "");
   textdomain("sane-frontends");
 
-#ifdef HAVE_LIBGIMP_GIMP_H
-  {
-    GPrintFunc old_print_func;
-    GPrintFunc old_printerr_func;
-    int result;
-
-    /* Temporarily install a print function that discards all output.
-       This is to avoid annoying "you must run this program under
-       gimp" messages when xscanimage gets invoked in stand-alone
-       mode.  */
-    old_print_func = g_set_print_handler (null_print_func);
-    old_printerr_func = g_set_printerr_handler (null_print_func);
-    /* gimp_main () returns 1 if xscanimage wasn't invoked by GIMP */
-# ifdef ENABLE_GIMP_1_2
-#  ifdef HAVE_OS2_H
-    set_gimp_PLUG_IN_INFO (&PLUG_IN_INFO);
-#  endif
-# endif
-# ifndef ENABLE_GIMP_1_2
-    result = gimp_main (&PLUG_IN_INFO, argc, argv);
-# else
-    result = gimp_main (argc, argv);
-# endif	/* !ENABLE_GIMP_1_2 */
-    g_set_print_handler (old_print_func);
-    g_set_printerr_handler (old_printerr_func);
-    if (result)
-      interface (argc, argv);
-  }
-#else
   interface (argc, argv);
-#endif /* HAVE_LIBGIMP_GIMP_H */
   DBG (DBG_debug, "main: finished\n");
   return 0;
 }

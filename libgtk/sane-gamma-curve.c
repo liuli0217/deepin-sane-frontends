@@ -35,15 +35,17 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-#include "gtk3gamma.h"
+#include "sane-gamma-curve.h"
 
 
 /* forward declarations: */
-static void gtk3_gamma_curve_destroy (GtkWidget *object);
+static void gtk_sane_gamma_curve_dispose (GObject *object);
 
 static void curve_type_changed_callback (GtkWidget *w, gpointer data);
 static void button_toggled_callback     (GtkWidget *w, gpointer data);
 static void button_clicked_callback     (GtkWidget *w, gpointer data);
+static void gamma_ok_callback           (GtkWidget *w, gpointer data);
+static void gamma_cancel_callback       (GtkWidget *w, gpointer data);
 
 /* XPM */
 static const char * spline_xpm[] = {
@@ -189,18 +191,18 @@ enum
     NUM_XPMS
   };
 
-G_DEFINE_TYPE (Gtk3GammaCurve, gtk3_gamma_curve, GTK_TYPE_BOX)
+G_DEFINE_TYPE (GtkSaneGammaCurve, gtk_sane_gamma_curve, GTK_TYPE_BOX)
 
 static void
-gtk3_gamma_curve_class_init (Gtk3GammaCurveClass *class)
+gtk_sane_gamma_curve_class_init (GtkSaneGammaCurveClass *class)
 {
-   GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (class);
+   GObjectClass *object_class = G_OBJECT_CLASS (class);
 
-   widget_class->destroy = gtk3_gamma_curve_destroy;
+   object_class->dispose = gtk_sane_gamma_curve_dispose;
 }
 
 static void
-gtk3_gamma_curve_init (Gtk3GammaCurve *curve)
+gtk_sane_gamma_curve_init (GtkSaneGammaCurve *curve)
 {
   GtkWidget *image = NULL;
   GdkPixbuf *pixbuf = NULL;
@@ -215,9 +217,9 @@ gtk3_gamma_curve_init (Gtk3GammaCurve *curve)
   gtk_grid_set_column_homogeneous (GTK_GRID (curve->table), FALSE);
   gtk_grid_set_row_homogeneous (GTK_GRID (curve->table), FALSE);
   
-  gtk_container_add (GTK_CONTAINER (curve), curve->table);
+  gtk_box_append (GTK_BOX (curve), curve->table);
   
-  curve->curve = gtk3_curve_new ();
+  curve->curve = gtk_sane_curve_new ();
   g_signal_connect (curve->curve, "curve-type-changed",
 		    G_CALLBACK (curve_type_changed_callback), curve);
   gtk_grid_attach (GTK_GRID (curve->table), curve->curve,  0, 0 , 1, 1);
@@ -230,53 +232,57 @@ gtk3_gamma_curve_init (Gtk3GammaCurve *curve)
   /* toggle buttons: */
   for (i = 0; i < 3; ++i)
     {
+      GdkTexture *texture;
+
       curve->button[i] = gtk_toggle_button_new ();
       pixbuf = gdk_pixbuf_new_from_xpm_data(button_images[i]);
-      image = gtk_image_new_from_pixbuf(pixbuf);
+      texture = gdk_texture_new_for_pixbuf (pixbuf);
+      image = gtk_image_new_from_paintable (GDK_PAINTABLE (texture));
 
-      gtk_button_set_image (GTK_BUTTON (curve->button[i]), image);
-      
-      g_object_set_data (G_OBJECT (curve->button[i]), "_Gtk3GammaCurveIndex",
+      gtk_button_set_child (GTK_BUTTON (curve->button[i]), image);
+      g_object_unref (texture);
+      g_object_unref (pixbuf);
+
+      g_object_set_data (G_OBJECT (curve->button[i]), "_GtkSaneGammaCurveIndex",
 			 GINT_TO_POINTER (i));
-	  gtk_container_add (GTK_CONTAINER (vbox), curve->button[i]);
+      gtk_box_append (GTK_BOX (vbox), curve->button[i]);
       g_signal_connect (G_OBJECT (curve->button[i]), "toggled",
 			G_CALLBACK (button_toggled_callback), curve);
-      gtk_widget_show (curve->button[i]);
     }
 
   /* push buttons: */
   for (i = 3; i < 5; ++i)
     {
+      GdkTexture *texture;
+
       curve->button[i] = gtk_button_new ();
 
       pixbuf = gdk_pixbuf_new_from_xpm_data(button_images[i]);
-      image = gtk_image_new_from_pixbuf(pixbuf);
-      gtk_button_set_image (GTK_BUTTON (curve->button[i]), image);
-      
-      g_object_set_data (G_OBJECT (curve->button[i]), "_Gtk3GammaCurveIndex",
+      texture = gdk_texture_new_for_pixbuf (pixbuf);
+      image = gtk_image_new_from_paintable (GDK_PAINTABLE (texture));
+      gtk_button_set_child (GTK_BUTTON (curve->button[i]), image);
+      g_object_unref (texture);
+      g_object_unref (pixbuf);
+
+      g_object_set_data (G_OBJECT (curve->button[i]), "_GtkSaneGammaCurveIndex",
 			 GINT_TO_POINTER (i));
-	  gtk_container_add (GTK_CONTAINER (vbox), curve->button[i]);
+      gtk_box_append (GTK_BOX (vbox), curve->button[i]);
       g_signal_connect (G_OBJECT (curve->button[i]), "clicked",
 			G_CALLBACK (button_clicked_callback), curve);
-      gtk_widget_show (curve->button[i]);
     }
-
-  gtk_widget_show (vbox);
-  gtk_widget_show (curve->table);
-  gtk_widget_show (curve->curve);
 }
 
 static void
 button_toggled_callback (GtkWidget *w, gpointer data)
 {
-  Gtk3GammaCurve *c = data;
-  Gtk3CurveType type;
+  GtkSaneGammaCurve *c = data;
+  GtkSaneCurveType type;
   int active, i;
 
   if (!gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (w)))
     return;
 
-  active = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (w), "_Gtk3GammaCurveIndex"));
+  active = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (w), "_GtkSaneGammaCurveIndex"));
 
   for (i = 0; i < 3; ++i)
     if ((i != active) && gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (c->button[i])))
@@ -287,54 +293,48 @@ button_toggled_callback (GtkWidget *w, gpointer data)
 
   switch (active)
     {
-    case 0:  type = GTK3_CURVE_TYPE_SPLINE; break;
-    case 1:  type = GTK3_CURVE_TYPE_LINEAR; break;
-    default: type = GTK3_CURVE_TYPE_FREE; break;
+    case 0:  type = GTK_SANE_CURVE_TYPE_SPLINE; break;
+    case 1:  type = GTK_SANE_CURVE_TYPE_LINEAR; break;
+    default: type = GTK_SANE_CURVE_TYPE_FREE; break;
     }
-  gtk3_curve_set_curve_type (c->curve, type);
+  gtk_sane_curve_set_curve_type (c->curve, type);
 }
 
 static void
 gamma_cancel_callback (GtkWidget *w, gpointer data)
 {
-  Gtk3GammaCurve *c = data;
+  GtkSaneGammaCurve *c = data;
 
-  gtk_widget_destroy (c->gamma_dialog);
+  gtk_window_destroy (c->gamma_dialog);
   c->gamma_dialog = NULL;
 }
 
 static void
-gamma_response_callback (GtkWidget *w,
-                                               gint response_id,
-                                               gpointer data)
+gamma_ok_callback (GtkWidget *w, gpointer data)
 {
-	if (response_id == GTK_RESPONSE_OK)
-	   {
-           Gtk3GammaCurve *c = data;
-           const gchar *start;
-           gchar *end;
-           gfloat v;
+  GtkSaneGammaCurve *c = data;
+  const gchar *start;
+  gchar *end;
+  gfloat v;
 
-           start = gtk_entry_get_text (GTK_ENTRY (c->gamma_text));
-           // GTK 4 => start = gtk_editable_get_text (GTK_EDITABLE (c->gamma_text));
-           if (start)
-             {
-                  v = g_strtod (start, &end);
-                  if (end > start && v > 0.0)
-	                   c->gamma = v;
-             }
-          gtk3_curve_set_gamma (c->curve, c->gamma);
-	  }
-   gamma_cancel_callback (w, data);
+  start = gtk_editable_get_text (GTK_EDITABLE (c->gamma_text));
+  if (start)
+    {
+      v = g_strtod (start, &end);
+      if (end > start && v > 0.0)
+        c->gamma = v;
+    }
+  gtk_sane_curve_set_gamma (c->curve, c->gamma);
+  gamma_cancel_callback (w, data);
 }
 
 static void
 button_clicked_callback (GtkWidget *w, gpointer data)
 {
-  Gtk3GammaCurve *c = data;
+  GtkSaneGammaCurve *c = data;
   int active;
 
-  active = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (w), "_Gtk3GammaCurveIndex"));
+  active = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (w), "_GtkSaneGammaCurveIndex"));
   if (active == 3)
     {
       /* set gamma */
@@ -342,69 +342,78 @@ button_clicked_callback (GtkWidget *w, gpointer data)
 	return;
       else
 	{
-	  GtkWidget *vbox, *hbox, *label;
+	  GtkWidget *vbox, *hbox, *actions, *label, *ok, *cancel;
 	  gchar buf[64];
-	  
-	  c->gamma_dialog = gtk_dialog_new_with_buttons ("Gamma",
-	                                                                                       GTK_WINDOW (w),
-	                                                                                       GTK_DIALOG_DESTROY_WITH_PARENT,
-	                                                                                       "Ok", GTK_RESPONSE_OK,
-	                                                                                       "Cancel", GTK_RESPONSE_CANCEL,
-	                                                                                       NULL);
 
-      g_object_add_weak_pointer (G_OBJECT (c->gamma_dialog),
-				                                      (gpointer *)&c->gamma_dialog);
-	  
-	  vbox =gtk_dialog_get_content_area (GTK_DIALOG (c->gamma_dialog));
+	  c->gamma_dialog = GTK_WINDOW (gtk_window_new ());
+	  gtk_window_set_title (c->gamma_dialog, "Gamma");
+	  gtk_window_set_transient_for (c->gamma_dialog,
+	                                GTK_WINDOW (gtk_widget_get_root (w)));
+	  gtk_window_set_modal (c->gamma_dialog, TRUE);
+	  gtk_window_set_destroy_with_parent (c->gamma_dialog, TRUE);
+
+	  g_object_add_weak_pointer (G_OBJECT (c->gamma_dialog),
+	                             (gpointer *)&c->gamma_dialog);
+
+	  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, /* spacing */ 6);
+	  gtk_widget_set_margin_top (vbox, 6);
+	  gtk_widget_set_margin_bottom (vbox, 6);
+	  gtk_widget_set_margin_start (vbox, 6);
+	  gtk_widget_set_margin_end (vbox, 6);
+	  gtk_window_set_child (c->gamma_dialog, vbox);
 
 	  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, /* spacing */ 0);
-      gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
-  
-	  gtk_box_pack_start (GTK_BOX (vbox), hbox, TRUE, TRUE, 2);
-	  // GTK4 => gtk_box_append (GTK_BOX (vbox), hbox);
-	  gtk_widget_show (hbox);
-	  
+	  gtk_box_set_homogeneous (GTK_BOX (hbox), FALSE);
+	  gtk_box_append (GTK_BOX (vbox), hbox);
+
 	  label = gtk_label_new_with_mnemonic ("_Gamma value");
-	  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 2);
-	  // GTK4 => gtk_box_append (GTK_BOX (hbox), label);
-	  gtk_widget_show (label);
-	  
-	  sprintf (buf, "%g", c->gamma);
+	  gtk_box_append (GTK_BOX (hbox), label);
+
+	  g_snprintf (buf, sizeof (buf), "%g", c->gamma);
 	  c->gamma_text = gtk_entry_new ();
-      gtk_label_set_mnemonic_widget (GTK_LABEL (label), c->gamma_text);
-      gtk_entry_set_text (GTK_ENTRY (c->gamma_text), buf);
-	   // GTK4 => gtk_editable_set_text (GTK_EDITABLE (c->gamma_text), buf);
-	  gtk_box_pack_start (GTK_BOX (hbox), c->gamma_text, TRUE, TRUE, 2);
-	  // GTK4 => gtk_box_append (GTK_BOX (hbox), c->gamma_text);
-	  gtk_widget_show (c->gamma_text);
+	  gtk_label_set_mnemonic_widget (GTK_LABEL (label), c->gamma_text);
+	  gtk_editable_set_text (GTK_EDITABLE (c->gamma_text), buf);
+	  gtk_widget_set_hexpand (c->gamma_text, TRUE);
+	  gtk_widget_set_halign (c->gamma_text, GTK_ALIGN_FILL);
+	  gtk_box_append (GTK_BOX (hbox), c->gamma_text);
 
 	  /* fill in action area: */
-	   g_signal_connect (c->gamma_dialog,
-	                                 "response", 
-	                                 G_CALLBACK (gamma_response_callback),
-	                                 c);	  
-	  gtk_widget_show (c->gamma_dialog);
+	  actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+	  gtk_widget_set_halign (actions, GTK_ALIGN_END);
+	  gtk_box_append (GTK_BOX (vbox), actions);
+
+	  ok = gtk_button_new_with_label ("Ok");
+	  g_signal_connect (ok, "clicked", G_CALLBACK (gamma_ok_callback), c);
+	  gtk_box_append (GTK_BOX (actions), ok);
+	  gtk_window_set_default_widget (c->gamma_dialog, ok);
+
+	  cancel = gtk_button_new_with_label ("Cancel");
+	  g_signal_connect (cancel, "clicked",
+	                    G_CALLBACK (gamma_cancel_callback), c);
+	  gtk_box_append (GTK_BOX (actions), cancel);
+
+	  gtk_window_present (c->gamma_dialog);
 	}
     }
   else
     {
       /* reset */
-      gtk3_curve_reset (c->curve);
+      gtk_sane_curve_reset (c->curve);
     }
 }
 
 static void
 curve_type_changed_callback (GtkWidget *w, gpointer data)
 {
-  Gtk3GammaCurve *c = data;
-  Gtk3CurveType new_type;
+  GtkSaneGammaCurve *c = data;
+  GtkSaneCurveType new_type;
   int active;
 
-  new_type = gtk3_curve_get_curve_type (w);
+  new_type = gtk_sane_curve_get_curve_type (w);
   switch (new_type)
     {
-    case GTK3_CURVE_TYPE_SPLINE: active = 0; break;
-    case GTK3_CURVE_TYPE_LINEAR: active = 1; break;
+    case GTK_SANE_CURVE_TYPE_SPLINE: active = 0; break;
+    case GTK_SANE_CURVE_TYPE_LINEAR: active = 1; break;
     default:		        active = 2; break;
     }
   if (!gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (c->button[active])))
@@ -412,20 +421,20 @@ curve_type_changed_callback (GtkWidget *w, gpointer data)
 }
 
 GtkWidget*
-gtk3_gamma_curve_new (void)
+gtk_sane_gamma_curve_new (void)
 {
-  return g_object_new (GTK3_TYPE_GAMMA_CURVE, NULL);
+  return g_object_new (GTK_SANE_TYPE_GAMMA_CURVE, NULL);
   
 }
 
 static void
-gtk3_gamma_curve_destroy (GtkWidget *object)
+gtk_sane_gamma_curve_dispose (GObject *object)
 {
-  Gtk3GammaCurve *c = GTK3_GAMMA_CURVE (object);
+  GtkSaneGammaCurve *c = GTK_SANE_GAMMA_CURVE (object);
 
   if (c->gamma_dialog)
-    gtk_widget_destroy (c->gamma_dialog);
+    gtk_window_destroy (c->gamma_dialog);
 
-  // G_OBJECT_CLASS (gtk3_gamma_curve_parent_class)->destroy (object);
+  G_OBJECT_CLASS (gtk_sane_gamma_curve_parent_class)->dispose (object);
 }
 

@@ -24,24 +24,24 @@
  * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
-#ifndef __GTK3_GAMMA_CURVE_H__
-#define __GTK3_GAMMA_CURVE_H__
+#ifndef __SANE_GAMMA_CURVE_H__
+#define __SANE_GAMMA_CURVE_H__
 
-#include "gtk3curve.h"
-
-
-#define GTK3_TYPE_GAMMA_CURVE            (gtk3_gamma_curve_get_type ())
-#define GTK3_GAMMA_CURVE(obj)            (G_TYPE_CHECK_INSTANCE_CAST ((obj), GTK3_TYPE_GAMMA_CURVE, Gtk3GammaCurve))
-#define GTK3_GAMMA_CURVE_CLASS(klass)    (G_TYPE_CHECK_CLASS_CAST ((klass), GTK3_TYPE_GAMMA_CURVE, Gtk3GammaCurveClass))
-#define GTK3_IS_GAMMA_CURVE(obj)         (G_TYPE_CHECK_INSTANCE_TYPE ((obj), GTK3_TYPE_GAMMA_CURVE))
-#define GTK3_IS_GAMMA_CURVE_CLASS(klass) (G_TYPE_CHECK_CLASS_TYPE ((klass), GTK3_TYPE_GAMMA_CURVE))
-#define GTK3_GAMMA_CURVE_GET_CLASS(obj)  (G_TYPE_INSTANCE_GET_CLASS ((obj), GTK3_TYPE_GAMMA_CURVE, Gtk3GammaCurveClass))
-
-typedef struct _Gtk3GammaCurve		Gtk3GammaCurve;
-typedef struct _Gtk3GammaCurveClass	Gtk3GammaCurveClass;
+#include "sane-curve.h"
 
 
-struct _Gtk3GammaCurve
+#define GTK_SANE_TYPE_GAMMA_CURVE            (gtk_sane_gamma_curve_get_type ())
+#define GTK_SANE_GAMMA_CURVE(obj)            (G_TYPE_CHECK_INSTANCE_CAST ((obj), GTK_SANE_TYPE_GAMMA_CURVE, GtkSaneGammaCurve))
+#define GTK_SANE_GAMMA_CURVE_CLASS(klass)    (G_TYPE_CHECK_CLASS_CAST ((klass), GTK_SANE_TYPE_GAMMA_CURVE, GtkSaneGammaCurveClass))
+#define GTK_SANE_IS_GAMMA_CURVE(obj)         (G_TYPE_CHECK_INSTANCE_TYPE ((obj), GTK_SANE_TYPE_GAMMA_CURVE))
+#define GTK_SANE_IS_GAMMA_CURVE_CLASS(klass) (G_TYPE_CHECK_CLASS_TYPE ((klass), GTK_SANE_TYPE_GAMMA_CURVE))
+#define GTK_SANE_GAMMA_CURVE_GET_CLASS(obj)  (G_TYPE_INSTANCE_GET_CLASS ((obj), GTK_SANE_TYPE_GAMMA_CURVE, GtkSaneGammaCurveClass))
+
+typedef struct _GtkSaneGammaCurve		GtkSaneGammaCurve;
+typedef struct _GtkSaneGammaCurveClass	GtkSaneGammaCurveClass;
+
+
+struct _GtkSaneGammaCurve
 {
   GtkBox vbox;
 
@@ -50,11 +50,11 @@ struct _Gtk3GammaCurve
   GtkWidget *button[5];	/* spline, linear, free, gamma, reset */
 
   gfloat gamma;
-  GtkWidget *gamma_dialog;
+  GtkWindow *gamma_dialog;
   GtkWidget *gamma_text;
 };
 
-struct _Gtk3GammaCurveClass
+struct _GtkSaneGammaCurveClass
 {
   GtkBoxClass parent_class;
 
@@ -66,9 +66,9 @@ struct _Gtk3GammaCurveClass
 };
 
 
-GType      gtk3_gamma_curve_get_type (void) G_GNUC_CONST;
-GtkWidget* gtk3_gamma_curve_new      (void);
+GType      gtk_sane_gamma_curve_get_type (void) G_GNUC_CONST;
+GtkWidget* gtk_sane_gamma_curve_new      (void);
 
 
-#endif /* __GTK3_GAMMA_CURVE_H__ */
+#endif /* __SANE_GAMMA_CURVE_H__ */
 

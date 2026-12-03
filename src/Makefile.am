@@ -1,11 +1,11 @@
 EXTRA_PROGRAMS = xscanimage xcam
 bin_PROGRAMS = scanadf $(GUI_PROGS) 
 
-noinst_HEADERS = font_6x11.h gtkglue.h preferences.h preview.h progress.h xscanimage-gimp-1_0-compat.h
+noinst_HEADERS = font_6x11.h gtkglue.h preferences.h preview.h progress.h
 
 xscanimage_SOURCES = xscanimage.c progress.c preview.c preferences.c gtkglue.c gettext.h
-xscanimage_CPPFLAGS = $(SANE_CFLAGS) $(GIMP_CFLAGS) $(GTK_CFLAGS) -I$(top_srcdir)/include
-xscanimage_LDADD = $(top_builddir)/sanei/libsanei.a $(top_builddir)/libgtk/libgtksane.a $(SANE_LIBS) $(GIMP_LIBS) $(GTK_LIBS)
+xscanimage_CPPFLAGS = $(SANE_CFLAGS) $(GTK_CFLAGS) -I$(top_srcdir)/include
+xscanimage_LDADD = $(top_builddir)/sanei/libsanei.a $(top_builddir)/libgtk/libgtksane.a $(SANE_LIBS) $(GTK_LIBS)
 
 xcam_SOURCES = xcam.c preferences.c gtkglue.c gettext.h
 xcam_CPPFLAGS = $(SANE_CFLAGS) $(GTK_CFLAGS) -I$(top_srcdir)/include

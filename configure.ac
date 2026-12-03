@@ -23,7 +23,6 @@ AM_GNU_GETTEXT([external])
 
 # Options
 AC_ARG_WITH(gtk,  [  --with/without-gtk      use GTK, which the GUIs require], USE_GTK=$enableval, USE_GTK=yes)
-AC_ARG_WITH(gimp, [  --with/without-gimp     use GIMP, for GIMP plugin support], USE_GIMP=$enableval, USE_GIMP=yes)
 
 # Checks for header files.
 AC_FUNC_ALLOCA
@@ -50,15 +49,9 @@ PKG_CHECK_MODULES([SANE], [sane-backends >= 1.0.0], HAVE_SANE=yes)
 
 GUI_PROGS=
 if test "${USE_GTK}" = "yes"; then
-	PKG_CHECK_MODULES([GTK], [gtk+-3.0], HAVE_GTK=yes, HAVE_GTK=no)
+	PKG_CHECK_MODULES([GTK], [gtk4 >= 4.12], HAVE_GTK=yes, HAVE_GTK=no)
 	if test "x${HAVE_GTK}" = "xyes"; then
 		GUI_PROGS="xscanimage xcam"
-		if test "${USE_GIMP}" = "yes"; then
-		    PKG_CHECK_MODULES([GIMP], [gimp-2.0], HAVE_GIMP=yes, HAVE_GIMP=no)
-		    if test "x${HAVE_GIMP}" = "xyes"; then
-			AC_DEFINE([HAVE_LIBGIMP_GIMP_H], 1, [Define to 1 if you have the <libgimp/gimp.h> header file.])
-		    fi
-		fi
 	fi
 fi
 AC_SUBST([GUI_PROGS])
@@ -83,11 +76,6 @@ echo "* --------------------------------                             *"
 
 if test "x${HAVE_GTK}" = "xyes"; then
   echo "* - GUIs activated (building: xcam xscanimage scanadf)         *"
-  if test "x${HAVE_GIMP}" = "xyes"; then
-    echo "* - GIMP plugin activated for xscanimage                       *"
-  else
-    echo "* - GIMP plugin deactivated for xscanimage                     *"
-  fi
 else
   echo "* - GUIs dectivated (building: scanadf)                        *"
 fi

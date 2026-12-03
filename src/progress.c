@@ -39,57 +39,60 @@ Progress_t *
 progress_new (char *title, char *text, GtkWindow * parent,
 	      GCallback callback, gpointer callback_data)
 {
-  GtkWidget *button, *label;
-  GtkBox *vbox;
+  GtkWidget *button, *label, *vbox, *actions;
   Progress_t *p;
-#if GTK_MAJOR_VERSION < 2
-  gint x, y;
-#endif
 
   p = (Progress_t *) malloc (sizeof (Progress_t));
   p->callback = callback;
+  p->callback_data = callback_data;
   p->firstTime = 0;
 
-  p->shell = gtk_dialog_new ();
+  p->shell = gtk_window_new ();
   gtk_window_set_transient_for (GTK_WINDOW (p->shell), parent);
   gtk_window_set_title (GTK_WINDOW (p->shell), title);
-  vbox = GTK_BOX (gtk_dialog_get_content_area(GTK_DIALOG (p->shell)));
+  gtk_window_set_modal (GTK_WINDOW (p->shell), TRUE);
 
-  gtk_container_set_border_width (GTK_CONTAINER (vbox), 7);
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 7);
+  gtk_widget_set_margin_top (vbox, 7);
+  gtk_widget_set_margin_bottom (vbox, 7);
+  gtk_widget_set_margin_start (vbox, 7);
+  gtk_widget_set_margin_end (vbox, 7);
+  gtk_window_set_child (GTK_WINDOW (p->shell), vbox);
 
   label = gtk_label_new (text);
   gtk_label_set_xalign(GTK_LABEL(label), 0.0);
   gtk_label_set_yalign(GTK_LABEL(label), 0.5);
-  gtk_box_pack_start (vbox, label, FALSE, TRUE, 0);
+  gtk_box_append (GTK_BOX (vbox), label);
 
   p->pbar = gtk_progress_bar_new ();
   gtk_widget_set_size_request (p->pbar, 200, 20);
-  gtk_box_pack_start (vbox, p->pbar, TRUE, TRUE, 0);
+  gtk_widget_set_vexpand (p->pbar, TRUE);
+  gtk_box_append (GTK_BOX (vbox), p->pbar);
 
 #ifdef HAVE_SYS_TIME_H
   p->etaIndicator = gtk_label_new (ETA_LABEL ": ?");
   gtk_label_set_xalign(GTK_LABEL(p->etaIndicator), 0.0);
   gtk_label_set_yalign(GTK_LABEL(p->etaIndicator), 0.5);
-  gtk_box_pack_start (vbox, p->etaIndicator, FALSE, TRUE, 0);
+  gtk_box_append (GTK_BOX (vbox), p->etaIndicator);
+#else
+  p->etaIndicator = NULL;
 #endif
 
   /* no cancel button if no callback */
   if (callback != NULL)
     {
-      button = gtk_dialog_add_button (GTK_DIALOG (p->shell), "Cancel", GTK_RESPONSE_CANCEL);
+      actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+      gtk_widget_set_halign (actions, GTK_ALIGN_END);
+      gtk_box_append (GTK_BOX (vbox), actions);
+
+      button = gtk_button_new_with_label ("Cancel");
       g_signal_connect (G_OBJECT (button), "clicked",
 			  G_CALLBACK (progress_cancel), p);
+      gtk_box_append (GTK_BOX (actions), button);
     }
 
-  gtk_widget_show (label);
-  gtk_widget_show (p->pbar);
-#ifdef HAVE_SYS_TIME_H
-  gtk_widget_show (p->etaIndicator);
-#endif
-  if (callback != NULL)
-    gtk_widget_show (button);
-  gtk_widget_show (GTK_WIDGET (p->shell));
   gtk_progress_bar_set_fraction (GTK_PROGRESS_BAR (p->pbar), 0.0);
+  gtk_window_present (GTK_WINDOW (p->shell));
   return p;
 }
 
@@ -98,7 +101,7 @@ progress_free (Progress_t * p)
 {
   if (p)
     {
-      gtk_widget_destroy (p->shell);
+      gtk_window_destroy (GTK_WINDOW (p->shell));
       free (p);
     }
 }

@@ -21,7 +21,7 @@
 #include <sys/types.h>
 
 #include "../include/sane/config.h"
-#include "../libgtk/gtk3ruler.h"
+#include "../libgtk/sane-ruler.h"
 #include <sane/sane.h>
 
 /*
@@ -77,13 +77,10 @@ typedef struct
     GtkWidget *top;	/* top-level widget */
     GtkWidget *hruler;
     GtkWidget *vruler;
-    GtkWidget *viewport;
-    GtkWidget *window;	/* the preview window */
+    GtkWidget *frame;	/* the frame around the drawing area */
+    GtkWidget *drawing_area;	/* the preview drawing area */
     GtkWidget *cancel;	/* the cancel button */
     GtkWidget *preview;	/* the preview button */
-
-    cairo_surface_t *surface_cairo;
-    gboolean drawable;
   }
 Preview;
 

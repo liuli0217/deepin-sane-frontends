@@ -42,7 +42,6 @@ GSGMenuItem;
 typedef struct GSGDialogElement
   {
     struct GSGDialog *dialog;	/* wasteful, but is there a better solution? */
-    GtkWidget *automatic;	/* auto button for options that support this */
     GtkWidget *widget;
     GtkAdjustment *data;
     int menu_size;		/* # of items in menu (if any) */
@@ -56,9 +55,6 @@ typedef struct GSGDialog
     GtkWidget *main_hbox;
     GtkWidget *advanced_vbox;
     int twocolumn;
-    GtkTooltip *tooltips;
-    GdkColor tooltips_fg;
-    GdkColor tooltips_bg;
     SANE_Handle *dev;
     const char *dev_name;
     GSGWellKnownOptions well_known;
@@ -98,8 +94,18 @@ extern int gsg_make_path (size_t max_len, char *filename_ret,
 extern void gsg_message (const gchar *title, const gchar * message);
 extern void gsg_error (const gchar * error_message);
 extern void gsg_warning (const gchar * warning_message);
-extern int gsg_get_filename (const char *label, const char *default_name,
-			     size_t max_len, char *filename);
+
+/* Process all currently pending main loop events.  This replaces the
+   GTK3-only gtk_events_pending()/gtk_main_iteration() loop, which no
+   longer exists in GTK4.  */
+extern void gsg_pump_events (void);
+
+/* Ask the user for a filename.  The result is reported asynchronously
+   through CALLBACK, which gets NULL if the user cancelled.  */
+typedef void (*GSGFilenameFunc) (const char *filename, void *arg);
+extern void gsg_get_filename (GtkWindow *parent, const char *title,
+			      const char *initial_name,
+			      GSGFilenameFunc callback, void *arg);
 
 extern GSGDialog *gsg_create_dialog (GtkWidget *window,
 				     const char *device_name,

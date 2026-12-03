@@ -1,3 +1,28 @@
+sane-frontends (1.0.14-18.1deepin3) unstable; urgency=medium
+
+  * Port the graphical frontends from GTK 3 to GTK 4, per the upstream
+    "Migrating from GTK 3.x to GTK 4" guide:
+    - Build against libgtk-4-dev and require gtk4 >= 4.12.
+    - libgtk: rename the gtk3curve/gtk3gamma/gtk3ruler widgets to
+      sane-curve/sane-gamma-curve/sane-ruler and reimplement them on
+      GtkWidgetClass.snapshot, measure and event controllers.
+    - Replace GtkMenu/GtkMenuBar/GtkMenuItem/GtkRadioButton with GMenu,
+      GtkPopoverMenuBar and GSimpleActionGroup; GtkComboBoxText with
+      GtkDropDown; GtkDialog with GtkWindow plus GtkBox; gtk_main() with a
+      GMainLoop; GtkFileChooser with the asynchronous GtkFileDialog and
+      message dialogs with GtkAlertDialog.
+  * Drop GIMP 2 plugin support: libgimp-2.0 initialises GTK 2, and mixing it
+    into a GTK 4 process aborts with "GTK 2/3 symbols detected".  Removes the
+    --with-gimp option, the plugin installation, debian/sane.dirs,
+    debian/sane.links, the man page section and the now unused
+    ACLOCAL_PATH export in debian/rules (it only existed to find the
+    gimp-2.0.m4 copied in by a patch that is gone).
+  * xcam: fix the pixel pipeline to write 3-byte RGB into a no-alpha
+    GdkPixbuf stepped by rowstride, replacing the GdkVisual derived
+    24-bpp assumptions and the grayscale colormap path.
+
+ -- LIU Li <liuli@uniontech.com>  Thu, 03 Dec 2026 10:45:00 +0800
+
 sane-frontends (1.0.14-18.1deepin2) unstable; urgency=medium
 
   * Merge GTK3 port from upstream sane-frontends master: automake build,
